@@ -1,0 +1,107 @@
+{
+  "theme_strategy": "Light/Dark toggle. Default to Dark mode for a professional engineering-grade environment.",
+  "typography": {
+    "headings": {
+      "font_family": "'Chivo', sans-serif",
+      "weights": ["300", "800"],
+      "tracking": "tracking-tight",
+      "style": "Radical weight contrast. Use font-light for elegance and font-black for impact."
+    },
+    "body": {
+      "font_family": "'IBM Plex Mono', monospace",
+      "weights": ["400", "500", "600"],
+      "style": "Sterile, precise monospace for data grids, logs, and dense UI. Use tracking-normal."
+    },
+    "hierarchy": {
+      "h1": "text-4xl sm:text-5xl font-black tracking-tighter",
+      "h2": "text-2xl sm:text-3xl font-bold tracking-tight",
+      "h3": "text-xl sm:text-2xl font-bold tracking-tight",
+      "h4": "text-lg sm:text-xl font-semibold",
+      "body": "text-sm sm:text-base leading-relaxed",
+      "labels": "text-xs font-bold uppercase tracking-[0.2em]"
+    }
+  },
+  "colors": {
+    "archetype": "Swiss & High-Contrast",
+    "description": "Monochrome foundation (black/white/greys) with vivid, high-saturation semantic accents. Color exists only to guide action and indicate status.",
+    "light": {
+      "background": "#F5F5F7",
+      "surface": "#FFFFFF",
+      "text_primary": "#0A0A0B",
+      "text_secondary": "#55555C",
+      "border": "#E5E5EA",
+      "primary": "#0055FF",
+      "primary_hover": "#0044CC",
+      "error_bg": "#FFEEEE",
+      "error_text": "#D90000",
+      "error_highlight": "#FF3333",
+      "warning_bg": "#FFF9E6",
+      "warning_text": "#997300",
+      "warning_highlight": "#FFCC00",
+      "success": "#00A859"
+    },
+    "dark": {
+      "background": "#0B0C10",
+      "surface": "#121418",
+      "text_primary": "#F7F7F8",
+      "text_secondary": "#A0A0AB",
+      "border": "#22242B",
+      "primary": "#3377FF",
+      "primary_hover": "#6699FF",
+      "error_bg": "#330000",
+      "error_text": "#FF6666",
+      "error_highlight": "#FF3333",
+      "warning_bg": "#332900",
+      "warning_text": "#FFD633",
+      "warning_highlight": "#FFCC00",
+      "success": "#00C86A"
+    }
+  },
+  "visual_enhancers": {
+    "surfaces": "Grid Borders Protocol. Expose the skeleton. Use `border-collapse` style layouts where possible. Flat solid backgrounds, 1px subtle borders, NO soft shadows.",
+    "corners": "Sharp edges or absolute minimal radius. Use `rounded-none` or `rounded-sm` (max 2px). Cardless aesthetic.",
+    "motion": "Minimalist micro-interactions. Instant feedback. Highlight rows on hover with simple background color shifts. No bouncy animations. Respect `prefers-reduced-motion`.",
+    "glassmorphism": "Avoid glassmorphism for this data-heavy app to prevent visual refraction of dense information. Stick to flat, solid surfaces."
+  },
+  "components": {
+    "buttons": "Sharp edges (`rounded-none`), flat backgrounds, high contrast text. 1px borders. Clear focus states with 2px offset rings.",
+    "inputs": "Shadcn-based but customized: flat, sharp corners, distinct focus ring (`focus:ring-2 focus:ring-primary focus:ring-offset-2`).",
+    "data_grid": "Dense table layout (`gap-px`). Borders on all cells. Left-aligned text. Monospace font for all data points. Strict status highlighting (Red background for header mismatches, Yellow background for cell formatting errors).",
+    "sidebar": "Actionable suggestions sidebar with rigid sections, strong typographic hierarchy, and prominent call-to-action buttons for resolving errors.",
+    "modals": "Harsh, brutalist modals with thick 1px or 2px borders, deep black/white overlays (`bg-black/80`), sharp corners.",
+    "toasts": "Use `sonner` for toast notifications. Style them as highly visible, high-contrast terminal-like alerts."
+  },
+  "layouts": {
+    "general": "High Density Grid (Mode B) for the validation workspace. Data correlation and scanability are paramount.",
+    "spacing": "Tight gaps in data grids (`gap-px`, `p-1`, `p-2`). Generous padding (`p-6`, `p-8`) on outer structural containers (sidebar, main wrapper).",
+    "alignment": "Optical alignment over geometrical. Left-align almost all text, including tables and forms, for rapid scanning."
+  },
+  "icons": {
+    "library": "@phosphor-icons/react",
+    "style": "Use sharp, regular or bold weights to match the dense, technical UI. Avoid overly playful or rounded icons."
+  },
+  "instructions_to_main_agent": [
+    "CRITICAL: Do NOT use Inter, Roboto, Open Sans, or Lato.",
+    "CRITICAL: Do NOT use purple gradients, teal green (#1B93A4), or any generic SaaS visual slop.",
+    "Implement the 'Swiss & High-Contrast' archetype: monochrome base with highly functional, intense accents.",
+    "Build the Auto-mapping screen with high-contrast confidence indicators and dropdowns for manual overrides.",
+    "Ensure the visual data grid explicitly highlights header mismatches in solid RED and cell-level errors in solid YELLOW.",
+    "Use standard HTML/Tailwind `div` and `grid` structures for page layouts instead of overusing Shadcn Card components.",
+    "Customize Shadcn components (Inputs, Selects, Dialogs, Tables) to remove soft radii and replace with sharp `rounded-none` borders.",
+    "Ensure the row-limit guardrail modal (>50 rows) interrupts the flow distinctly.",
+    "Add `data-testid` attributes to ALL interactive and key informational elements."
+  ],
+  "UNIVERSAL GUIDELINES FOR MAIN AGENT": [
+    "You tend to converge toward generic, 'on distribution' outputs. In frontend design, this creates what users call the 'AI slop' aesthetic. Avoid this: make creative, distinctive frontends.",
+    "Don't make generic centered layouts, simplistic gradients, and uniform styling.",
+    "Create depth through layered design elements with z-index hierarchy.",
+    "You MUST NOT apply universal transition (e.g., `transition: all`). Add transitions for specific interactive elements only.",
+    "You MUST NOT center align the app container in CSS.",
+    "NEVER use AI assistant Emoji characters like \ud83e\udd16\ud83e\udde0\ud83d\udcad\ud83d\udca1\ud83d\udd2e\ud83c\udfaf for icons.",
+    "Every interaction needs micro-animations (hover, focus, selection). Static = dead.",
+    "Use `sonner` for toasts.",
+    "Prioritize using pre-existing components from src/components/ui when applicable.",
+    "Ensure text contrast meets APCA/WCAG standards, especially on colored highlights (Red/Yellow)."
+  ],
+  "image_urls": {}
+}
