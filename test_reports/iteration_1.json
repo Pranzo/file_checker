@@ -1,0 +1,44 @@
+{
+  "summary": "First iteration for AFVP Phase-1. Backend: 15/15 pytest cases passed (auth, project CRUD, parsing engine CSV+XLSX, fuzzy mapping, catalog=21, empty/unsupported file → 400, non-admin 403, non-owner 403, reset-passcode flow, httpOnly cookie set on login). Frontend: End-to-end Playwright flow passed for login (success + wrong-password error), project create, project detail stepper, template upload with schema (DOB detected as type=date, format=dd/MM/yyyy), sample upload with auto-mapped + manual_required pills, manual mapping override, theme toggle persistence after reload, admin users domain-restriction inline error, add/reset-passcode/delete user. No blockers found.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/projects/{id}/templates", "issue": "Uploading a purely binary .txt payload (\\x00 bytes) is accepted with status 201 and parsed as a single-column string schema instead of returning 400. Not blocking (matches pandas behavior) but arguably the API should reject non-tabular junk .txt content. Currently only .png/.pdf etc. non-CSV/XLSX extensions and truly empty files return 400."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dashboard sidebar (AppShell)", "issues": ["User email is visually truncated in the sidebar (e.g. 'prantik_b@rollingarrays.te…'). If room permits, allow wrapping or show a title tooltip for full address."]},
+      {"screen": "Project card", "issues": ["Delete (trash) button uses opacity-0 → group-hover:opacity-100. This makes the button essentially unreachable via keyboard/touch and unreliable to click without hover. Recommend keeping it always visible at low opacity or focusable."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(Optional) Reject binary/garbage .txt uploads to /api/projects/{id}/templates with 400 rather than parsing as single-column string.",
+    "(Optional / design) Improve visibility/accessibility of the per-card delete button on the Dashboard (opacity 0 blocks keyboard reach)."
+  ],
+  "critical_code_review_comments": [
+    "Auth: bcrypt + JWT flow is clean and self-contained. `_set_cookie` uses samesite=none + secure=true which is correct for cross-site preview.emergentagent.com auth.",
+    "Auth: `verify_password` catches ValueError/TypeError but not all bcrypt edge-cases (e.g. `bcrypt.error`). Not a bug in practice.",
+    "Routes: `routes/files.py` imports the private `_load_project` from `routes.projects`. Works, but consider promoting it to a shared dependency for cleanliness.",
+    "Parsing: `_read_dataframe` also accepts `.txt` as CSV. For strictness, gate .txt behind a config flag.",
+    "MongoDB: All list endpoints call `.to_list(1000)` — fine for internal tool scale; consider pagination in future phases.",
+    "CORS: `CORS_ORIGINS='*'` + `allow_credentials=False` is inconsistent with cookies needing `SameSite=None; Secure` (cookies still work because the frontend also sends the Authorization header, but the cookie itself will be dropped by browsers on cross-site XHR since credentials aren't allowed). Consider setting explicit origins if strict cookie-only auth is desired later.",
+    "Frontend: `SamplesSection` uses a 40KB file-size heuristic to warn about >50-row truncation. That's very small — a 40KB CSV can easily be <50 rows or many more. Consider tightening or replacing with server-reported row_count after upload."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (new)"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "Admin: Prantik_b@rollingarrays.tech / 8011 (from /app/memory/test_credentials.md). Confirmed seeded on backend startup.",
+  "seed_data_creation": "During tests, secondary TEST_user_<uuid>@rollingarrays.tech users and TEST_UI_Project_1 / TEST_Parse_* projects are created and cleaned up in-fixture. No lingering data expected.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend pytest lives at /app/backend/tests/backend_test.py — run: `python -m pytest backend/tests/backend_test.py -v`. It self-provisions a secondary user and cleans up. Public URL comes from REACT_APP_BACKEND_URL. Phase-2 features (validation report UI with RED/YELLOW highlighting) are not implemented and should NOT be flagged. Frontend uses localStorage token fallback (see /app/frontend/src/lib/api.js) plus httpOnly cookie — either path works.",
+  "rca of the issue": "N/A — no failing flows this iteration."
+}
