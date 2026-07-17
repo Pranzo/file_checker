@@ -29,15 +29,20 @@ Build the full-stack AFVP web app per the uploaded PRD. Phase 1: modular authent
 ## Implemented (2026-07-17)
 - ✅ Decoupled auth module (JWT + bcrypt + brute-force lockout + admin seed)
 - ✅ Domain-restricted user CRUD (admin-only)
-- ✅ Project CRUD (owner-scoped; admins see all)
+- ✅ Project CRUD (owner-scoped; admins see all) with `default_delimiter` (comma | pipe)
 - ✅ Template upload endpoint → parses schema (columns/order/type/date_format/row_count)
+- ✅ Per-template delimiter override on upload; delimiter inherited from project when unspecified
+- ✅ Column type detection: string / integer / float / number / date / email / boolean
+- ✅ Editable column types (`PATCH /projects/{pid}/templates/{tid}/columns/{order}`) with date-format picker
+- ✅ Learning system: user corrections are keyed by `{owner_email}:{normalized_header}` and auto-apply on subsequent uploads (activates on 2nd correction; case/punctuation-insensitive header matching)
 - ✅ Bulk sample-data upload with rapidfuzz auto-mapping (85%) + domain-catalog hint
+- ✅ Sample files parse with mapped template's delimiter (fallback: project default)
 - ✅ Manual mapping PATCH endpoint
 - ✅ 50-row preview stored server-side; truncation flag returned
-- ✅ `/api/catalog/domain-files` — 21 pre-configured entries
+- ✅ `/api/catalog/domain-files` — 21 pre-configured entries; `/api/catalog/column-config` for UI dropdowns
 - ✅ Login screen, Projects Dashboard, Project Detail (2-step stepper), Admin Users
 - ✅ Swiss & High-Contrast theme (Chivo + IBM Plex Mono), light/dark toggle persisted
-- ✅ Full test coverage — backend pytest 15/15, frontend Playwright flows 100%
+- ✅ Full test coverage — backend pytest 29/29, frontend Playwright flows 100%
 
 ## Backlog (P0/P1/P2)
 - **P0**: Validation Engine + Validation Report UI (RED header mismatch, YELLOW cell format errors, actionable suggestions sidebar; per PRD §2.3)
