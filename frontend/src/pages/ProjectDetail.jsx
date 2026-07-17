@@ -15,6 +15,7 @@ import {
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import api, { formatApiErrorDetail } from "@/lib/api";
+import ConfirmDialog from "@/components/ConfirmDialog";
 
 export default function ProjectDetail() {
   const { id } = useParams();
@@ -159,6 +160,8 @@ function TemplatesSection({ projectId, project, templates, columnConfig, reload 
   const [nameOverride, setNameOverride] = useState("");
   const [delimiterOverride, setDelimiterOverride] = useState(project.default_delimiter || "comma");
   const [expanded, setExpanded] = useState(null);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const inputRef = useRef(null);
 
   const pick = () => inputRef.current?.click();
@@ -184,14 +187,18 @@ function TemplatesSection({ projectId, project, templates, columnConfig, reload 
     }
   };
 
-  const remove = async (tid) => {
-    if (!window.confirm("Delete this template? Any auto-mapped sample files will be unmapped.")) return;
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
     try {
-      await api.delete(`/projects/${projectId}/templates/${tid}`);
-      toast.success("Template deleted");
+      await api.delete(`/projects/${projectId}/templates/${pendingDelete.id}`);
+      toast.success(`Deleted template "${pendingDelete.name}"`);
+      setPendingDelete(null);
       reload();
     } catch (err) {
       toast.error(formatApiErrorDetail(err.response?.data?.detail) || err.message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -302,7 +309,7 @@ function TemplatesSection({ projectId, project, templates, columnConfig, reload 
                     Schema
                   </button>
                   <button
-                    onClick={() => remove(t.id)}
+                    onClick={() => setPendingDelete(t)}
                     className="border border-border p-2 hover:border-destructive hover:text-destructive"
                     aria-label="Delete template"
                     data-testid={`template-delete-${t.id}`}
@@ -322,6 +329,23 @@ function TemplatesSection({ projectId, project, templates, columnConfig, reload 
           ))}
         </div>
       )}
+
+      <ConfirmDialog
+        open={!!pendingDelete}
+        title={`Delete template "${pendingDelete?.name || ""}"?`}
+        description={
+          <>
+            This will permanently remove the template and its locked-in schema.
+            Any sample files auto-mapped to it will be marked as{" "}
+            <span className="font-mono font-bold text-foreground">unmapped</span>.
+            {" "}This action cannot be undone.
+          </>
+        }
+        confirmText="Delete Template"
+        busy={deleting}
+        onCancel={() => (deleting ? null : setPendingDelete(null))}
+        onConfirm={confirmDelete}
+      />
     </div>
   );
 }
@@ -423,6 +447,8 @@ function SamplesSection({ projectId, project, templates, files, reload }) {
   const [uploading, setUploading] = useState(false);
   const [truncationPrompt, setTruncationPrompt] = useState(null); // {files:File[]}
   const [pendingFiles, setPendingFiles] = useState(null);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const inputRef = useRef(null);
 
   const pick = () => inputRef.current?.click();
@@ -467,14 +493,18 @@ function SamplesSection({ projectId, project, templates, files, reload }) {
     }
   };
 
-  const remove = async (fid) => {
-    if (!window.confirm("Delete this sample file?")) return;
+  const confirmDeleteSample = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
     try {
-      await api.delete(`/projects/${projectId}/files/${fid}`);
-      toast.success("File deleted");
+      await api.delete(`/projects/${projectId}/files/${pendingDelete.id}`);
+      toast.success(`Deleted "${pendingDelete.filename}"`);
+      setPendingDelete(null);
       reload();
     } catch (err) {
       toast.error(formatApiErrorDetail(err.response?.data?.detail) || err.message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -545,7 +575,7 @@ function SamplesSection({ projectId, project, templates, files, reload }) {
               key={f.id}
               file={f}
               templates={templates}
-              onDelete={() => remove(f.id)}
+              onDelete={() => setPendingDelete(f)}
               onMap={(tid) => setMapping(f.id, tid)}
             />
           ))}
@@ -562,6 +592,16 @@ function SamplesSection({ projectId, project, templates, files, reload }) {
           onConfirm={() => doUpload(pendingFiles || [])}
         />
       )}
+
+      <ConfirmDialog
+        open={!!pendingDelete}
+        title={`Delete sample file "${pendingDelete?.filename || ""}"?`}
+        description="The parsed preview and any manual mapping you set on this file will be permanently removed. This action cannot be undone."
+        confirmText="Delete File"
+        busy={deleting}
+        onCancel={() => (deleting ? null : setPendingDelete(null))}
+        onConfirm={confirmDeleteSample}
+      />
     </div>
   );
 }

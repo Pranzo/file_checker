@@ -3,10 +3,13 @@ import { Link } from "react-router-dom";
 import { FolderPlus, ArrowRight, FileText, Files, Trash } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import api, { formatApiErrorDetail } from "@/lib/api";
+import ConfirmDialog from "@/components/ConfirmDialog";
 
 export default function Dashboard() {
   const [projects, setProjects] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = async () => {
     try {
@@ -22,14 +25,18 @@ export default function Dashboard() {
     load();
   }, []);
 
-  const remove = async (id) => {
-    if (!window.confirm("Delete this project and all its templates and files?")) return;
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
     try {
-      await api.delete(`/projects/${id}`);
-      toast.success("Project deleted");
+      await api.delete(`/projects/${pendingDelete.id}`);
+      toast.success(`Deleted project "${pendingDelete.name}"`);
+      setPendingDelete(null);
       load();
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail) || e.message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -63,7 +70,7 @@ export default function Dashboard() {
       ) : (
         <div className="grid gap-px bg-border border border-border grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
           {projects.map((p) => (
-            <ProjectCard key={p.id} project={p} onDelete={() => remove(p.id)} />
+            <ProjectCard key={p.id} project={p} onDelete={() => setPendingDelete(p)} />
           ))}
         </div>
       )}
@@ -77,6 +84,28 @@ export default function Dashboard() {
           }}
         />
       )}
+
+      <ConfirmDialog
+        open={!!pendingDelete}
+        title={`Delete project "${pendingDelete?.name || ""}"?`}
+        description={
+          <>
+            This will permanently delete the project along with{" "}
+            <span className="font-mono font-bold text-foreground">
+              {pendingDelete?.template_count || 0}
+            </span>{" "}
+            template(s) and{" "}
+            <span className="font-mono font-bold text-foreground">
+              {pendingDelete?.file_count || 0}
+            </span>{" "}
+            sample file(s) it contains. This action cannot be undone.
+          </>
+        }
+        confirmText="Delete Project"
+        busy={deleting}
+        onCancel={() => (deleting ? null : setPendingDelete(null))}
+        onConfirm={confirmDelete}
+      />
     </div>
   );
 }
