@@ -742,3 +742,379 @@ class TestLearningSystem:
                 )
         finally:
             admin_client.delete(f"{BASE_URL}/api/projects/{ap['id']}", timeout=30)
+
+
+# ==========================================================================
+# Iteration 4 tests: Validation Report + Download Corrected CSV
+# ==========================================================================
+
+
+def _upload_template_csv(client, pid, filename, csv_bytes, name=None, delimiter=None):
+    files = {"file": (filename, csv_bytes, "text/csv")}
+    params = {}
+    if name:
+        params["name"] = name
+    if delimiter:
+        params["delimiter"] = delimiter
+    r = client.post(
+        f"{BASE_URL}/api/projects/{pid}/templates",
+        files=files,
+        params=params or None,
+        timeout=60,
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _upload_sample(client, pid, filename, csv_bytes):
+    r = client.post(
+        f"{BASE_URL}/api/projects/{pid}/files",
+        files=[("files", (filename, csv_bytes, "text/csv"))],
+        timeout=60,
+    )
+    assert r.status_code == 201, r.text
+    results = r.json()["results"]
+    assert results and "id" in results[0], results
+    return results[0]
+
+
+def _map_sample(client, pid, fid, tid):
+    r = client.patch(
+        f"{BASE_URL}/api/projects/{pid}/files/{fid}/mapping",
+        json={"template_id": tid},
+        timeout=30,
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+class TestValidateEndpoint:
+    """GET /api/projects/{pid}/files/{fid}/validate"""
+
+    def test_validate_400_when_unmapped(self, admin_client, parsing_project):
+        # Sample uploaded but not mapped (unrelated filename → manual_required)
+        s = _upload_sample(
+            admin_client, parsing_project, "totally_random_zzz.csv", b"A,B\n1,2\n"
+        )
+        assert s["mapping_status"] == "manual_required"
+        r = admin_client.get(
+            f"{BASE_URL}/api/projects/{parsing_project}/files/{s['id']}/validate",
+            timeout=30,
+        )
+        assert r.status_code == 400, r.text
+        assert "not mapped" in r.text.lower() or "mapped" in r.text.lower()
+
+    def test_validate_full_report_structure_and_header_issues(
+        self, admin_client, parsing_project
+    ):
+        # Template: Employee_ID, Name, DOB, Email (comma, dd/MM/yyyy)
+        tmpl_csv = (
+            b"Employee_ID,Name,DOB,Email\n"
+            b"E001,Alice,17/07/1990,a@x.com\n"
+            b"E002,Bob,23/11/1988,b@y.com\n"
+        )
+        t = _upload_template_csv(
+            admin_client, parsing_project, "employee_profile.csv", tmpl_csv,
+            name="Employee Profile",
+        )
+        tid = t["id"]
+
+        # Sample with header issues: EmployeeID, FullName, BirthDate, EmailAddr, Extra
+        # EmployeeID ~ Employee_ID (RENAME, >=90% sim after lowering)
+        # EmailAddr  ~ Email       (RENAME)
+        # Name       -> MISSING (FullName not similar enough per rapidfuzz>=70? verify)
+        # DOB        -> MISSING (BirthDate has 0-ish ratio to DOB)
+        # FullName/BirthDate/Extra -> EXTRA
+        sample_csv = (
+            b"EmployeeID,FullName,BirthDate,EmailAddr,Extra\n"
+            b"E001,Alice,17/07/1990,invalid,xx\n"
+            b"E002,Bob,23/11/1988,b@y.com,yy\n"
+        )
+        s = _upload_sample(
+            admin_client, parsing_project, "sample_report_test.csv", sample_csv
+        )
+        # Filename won't fuzzy-map — force map to template
+        _map_sample(admin_client, parsing_project, s["id"], tid)
+
+        r = admin_client.get(
+            f"{BASE_URL}/api/projects/{parsing_project}/files/{s['id']}/validate",
+            timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        rep = r.json()
+
+        # ---- Structure ----
+        for k in [
+            "template_id", "template_name", "template_delimiter", "match_score",
+            "headers", "cells", "total_issues", "resolved", "truncated",
+            "total_rows", "preview_rows",
+        ]:
+            assert k in rep, f"missing key {k}"
+        for k in ["template", "sample", "alignment", "issues"]:
+            assert k in rep["headers"], f"missing headers.{k}"
+        assert "issues" in rep["cells"]
+        assert rep["template_id"] == tid
+        assert rep["template_name"] == "Employee Profile"
+        assert rep["template_delimiter"] == "comma"
+
+        issues = rep["headers"]["issues"]
+        kinds = [(i["kind"], i.get("actual"), i.get("expected")) for i in issues]
+
+        # RENAME: EmployeeID → Employee_ID with high sim
+        rename_eid = next(
+            (i for i in issues if i["kind"] == "rename" and i.get("actual") == "EmployeeID"),
+            None,
+        )
+        assert rename_eid is not None, kinds
+        assert rename_eid["expected"] == "Employee_ID"
+        assert rename_eid["similarity"] >= 90, rename_eid
+
+        # RENAME: EmailAddr → Email
+        rename_email = next(
+            (i for i in issues if i["kind"] == "rename" and i.get("actual") == "EmailAddr"),
+            None,
+        )
+        assert rename_email is not None, kinds
+        assert rename_email["expected"] == "Email"
+
+        # MISSING: Name and DOB
+        missing_exp = {i["expected"] for i in issues if i["kind"] == "missing"}
+        assert "Name" in missing_exp, kinds
+        assert "DOB" in missing_exp, kinds
+
+        # EXTRA: FullName, BirthDate, Extra
+        extras = {i.get("actual") for i in issues if i["kind"] == "extra"}
+        assert {"FullName", "BirthDate", "Extra"}.issubset(extras), kinds
+
+    def test_validate_cell_issue_for_invalid_email(
+        self, admin_client, parsing_project
+    ):
+        # Template with an Email column
+        t = _upload_template_csv(
+            admin_client, parsing_project, "profile.csv",
+            b"ID,Email\n1,a@x.com\n2,b@y.com\n",
+            name="Profile",
+        )
+        tid = t["id"]
+        # Sample where the Email column contains "invalid"
+        sample_csv = b"ID,Email\n1,a@x.com\n2,invalid\n"
+        s = _upload_sample(admin_client, parsing_project, "profile.csv", sample_csv)
+        # Should have auto-mapped since filename matches
+        if s.get("mapping_status") != "auto":
+            _map_sample(admin_client, parsing_project, s["id"], tid)
+
+        r = admin_client.get(
+            f"{BASE_URL}/api/projects/{parsing_project}/files/{s['id']}/validate",
+            timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        rep = r.json()
+        cell_issues = rep["cells"]["issues"]
+        # At least one email-related cell issue
+        email_issues = [c for c in cell_issues if c["expected_type"] == "email"]
+        assert email_issues, f"expected an email cell issue, got {cell_issues}"
+        assert any("invalid" in c.get("actual", "") for c in email_issues), email_issues
+        assert all("suggestion" in c and c["suggestion"] for c in email_issues)
+
+    def test_validate_perfect_match_resolved_true(
+        self, admin_client, parsing_project
+    ):
+        tmpl_csv = (
+            b"Employee_ID,Name,DOB,Email\n"
+            b"E001,Alice,17/07/1990,a@x.com\n"
+        )
+        t = _upload_template_csv(
+            admin_client, parsing_project, "employee_profile.csv", tmpl_csv,
+            name="Employee Profile Perfect",
+        )
+        tid = t["id"]
+
+        sample_csv = (
+            b"Employee_ID,Name,DOB,Email\n"
+            b"E010,Zoe,05/02/1995,z@z.com\n"
+            b"E011,Yara,11/03/1996,y@y.com\n"
+        )
+        s = _upload_sample(
+            admin_client, parsing_project, "employee_profile.csv", sample_csv
+        )
+        if s.get("mapping_status") != "auto":
+            _map_sample(admin_client, parsing_project, s["id"], tid)
+        else:
+            # Ensure mapped to THIS template (there may be older ones)
+            if s.get("mapped_template_id") != tid:
+                _map_sample(admin_client, parsing_project, s["id"], tid)
+
+        r = admin_client.get(
+            f"{BASE_URL}/api/projects/{parsing_project}/files/{s['id']}/validate",
+            timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        rep = r.json()
+        assert rep["total_issues"] == 0, rep
+        assert rep["resolved"] is True, rep
+        assert rep["headers"]["issues"] == []
+        assert rep["cells"]["issues"] == []
+
+    def test_recheck_reflects_column_type_change(
+        self, admin_client, parsing_project
+    ):
+        """After PATCH string→email on a column, validate should now surface
+        cell issues for previously-passing values."""
+        # Use a unique header to avoid the owner-scoped learning system
+        # potentially voting a common header (e.g. Contact) into 'email'.
+        header = f"Recheck_H_{uuid.uuid4().hex[:6]}"
+        tmpl_csv = f"{header}\nfoo\nbar\n".encode()
+        t = _upload_template_csv(
+            admin_client, parsing_project, "contacts.csv", tmpl_csv,
+            name="Contacts Recheck",
+        )
+        tid = t["id"]
+        assert t["schema"]["columns"][0]["type"] == "string", t["schema"]
+
+        sample_csv = f"{header}\nfoo\nbar\nbaz\n".encode()
+        s = _upload_sample(admin_client, parsing_project, "contacts.csv", sample_csv)
+        if s.get("mapped_template_id") != tid:
+            _map_sample(admin_client, parsing_project, s["id"], tid)
+
+        # Baseline validate: type=string → no cell issues on these plain-text values
+        r1 = admin_client.get(
+            f"{BASE_URL}/api/projects/{parsing_project}/files/{s['id']}/validate",
+            timeout=30,
+        ).json()
+        assert r1["cells"]["issues"] == [], r1
+
+        # PATCH col 0 to email
+        p = admin_client.patch(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates/{tid}/columns/0",
+            json={"type": "email"},
+            timeout=30,
+        )
+        assert p.status_code == 200
+
+        # Re-validate → cell issues on all rows
+        r2 = admin_client.get(
+            f"{BASE_URL}/api/projects/{parsing_project}/files/{s['id']}/validate",
+            timeout=30,
+        ).json()
+        assert r2["cells"]["issues"], "expected email cell issues after type change"
+        assert all(c["expected_type"] == "email" for c in r2["cells"]["issues"])
+
+
+class TestDownloadCorrected:
+    """GET /api/projects/{pid}/files/{fid}/download-corrected"""
+
+    def test_download_headers_reordered_and_dates_reformatted(
+        self, admin_client, parsing_project
+    ):
+        # Template expects dd/MM/yyyy for DOB, delimiter comma
+        tmpl_csv = (
+            b"Employee_ID,Name,DOB,Email\n"
+            b"E001,Alice,17/07/1990,a@x.com\n"
+        )
+        t = _upload_template_csv(
+            admin_client, parsing_project, "employee_profile.csv", tmpl_csv,
+            name="Employee Profile DL",
+        )
+        tid = t["id"]
+        # Force DOB date_format to dd/MM/yyyy in case inference varies
+        admin_client.patch(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates/{tid}/columns/2",
+            json={"type": "date", "date_format": "dd/MM/yyyy"},
+            timeout=30,
+        )
+
+        # Sample has columns reordered + a date in yyyy-MM-dd (unambiguous → 1990-07-17)
+        # Also intentionally spells Employee_ID differently to force rename via fuzzy.
+        sample_csv = (
+            b"Name,EmployeeID,Email,DOB\n"
+            b"Zoe,E010,z@z.com,1990-07-17\n"
+            b"Yara,E011,y@y.com,1988-11-23\n"
+        )
+        s = _upload_sample(
+            admin_client, parsing_project, "sample_dl.csv", sample_csv
+        )
+        _map_sample(admin_client, parsing_project, s["id"], tid)
+
+        r = admin_client.get(
+            f"{BASE_URL}/api/projects/{parsing_project}/files/{s['id']}/download-corrected",
+            timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        # Content-Type CSV
+        ctype = r.headers.get("content-type", "")
+        assert "text/csv" in ctype.lower(), ctype
+        # Custom headers
+        assert r.headers.get("x-truncated") in ("true", "false")
+        assert r.headers.get("x-delimiter") == ","
+        assert int(r.headers.get("x-written-rows", "0")) == 2
+        assert int(r.headers.get("x-total-rows", "0")) >= 2
+        expose = r.headers.get("access-control-expose-headers", "")
+        for h in ["X-Truncated", "X-Total-Rows", "X-Written-Rows", "X-Delimiter"]:
+            assert h in expose, expose
+
+        body = r.text
+        lines = [ln for ln in body.splitlines() if ln.strip()]
+        assert lines, body
+        # First line = exact template header row, comma-joined
+        assert lines[0] == "Employee_ID,Name,DOB,Email", lines[0]
+        # Data rows reordered + dates reformatted from yyyy-MM-dd → dd/MM/yyyy
+        assert lines[1] == "E010,Zoe,17/07/1990,z@z.com", lines[1]
+        assert lines[2] == "E011,Yara,23/11/1988,y@y.com", lines[2]
+
+    def test_download_pipe_delimiter(self, admin_client):
+        # Create a pipe-delimited project
+        pr = admin_client.post(
+            f"{BASE_URL}/api/projects",
+            json={"name": f"TEST_DLPipe_{uuid.uuid4().hex[:6]}", "default_delimiter": "pipe"},
+            timeout=30,
+        )
+        assert pr.status_code == 201
+        pid = pr.json()["id"]
+        try:
+            tmpl_csv = b"Employee_ID|Name|Email\nE1|A|a@a.com\n"
+            t = _upload_template_csv(
+                admin_client, pid, "emp.csv", tmpl_csv, name="Emp Pipe",
+            )
+            tid = t["id"]
+            assert t["delimiter"] == "pipe"
+            sample_csv = b"Employee_ID|Name|Email\nE9|Z|z@z.com\n"
+            s = _upload_sample(admin_client, pid, "emp.csv", sample_csv)
+            if s.get("mapped_template_id") != tid:
+                _map_sample(admin_client, pid, s["id"], tid)
+
+            r = admin_client.get(
+                f"{BASE_URL}/api/projects/{pid}/files/{s['id']}/download-corrected",
+                timeout=30,
+            )
+            assert r.status_code == 200
+            assert r.headers.get("x-delimiter") == "|"
+            lines = r.text.splitlines()
+            assert lines[0] == "Employee_ID|Name|Email", lines[0]
+            assert lines[1] == "E9|Z|z@z.com", lines[1]
+        finally:
+            admin_client.delete(f"{BASE_URL}/api/projects/{pid}", timeout=30)
+
+    def test_download_missing_columns_render_empty(
+        self, admin_client, parsing_project
+    ):
+        t = _upload_template_csv(
+            admin_client, parsing_project, "profile.csv",
+            b"Employee_ID,Name,DOB,Email\nE1,A,17/07/1990,a@a.com\n",
+            name="Missing Cols Test",
+        )
+        tid = t["id"]
+        # Sample missing DOB and Email
+        sample_csv = b"Employee_ID,Name\nE9,Zoe\n"
+        s = _upload_sample(admin_client, parsing_project, "profile.csv", sample_csv)
+        if s.get("mapped_template_id") != tid:
+            _map_sample(admin_client, parsing_project, s["id"], tid)
+
+        r = admin_client.get(
+            f"{BASE_URL}/api/projects/{parsing_project}/files/{s['id']}/download-corrected",
+            timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        lines = r.text.splitlines()
+        assert lines[0] == "Employee_ID,Name,DOB,Email"
+        # Data row: E9,Zoe,, (missing DOB & Email → empty)
+        assert lines[1] == "E9,Zoe,,", lines[1]

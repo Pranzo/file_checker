@@ -6,6 +6,7 @@ from typing import List, Optional
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from auth import get_current_user
@@ -20,6 +21,7 @@ from parsing import (
     read_sample_preview,
 )
 from routes.projects import _load_project, _validate_delimiter
+from validation import build_corrected_csv, validate_sample
 
 router = APIRouter(prefix="/api", tags=["files"])
 
@@ -405,3 +407,59 @@ async def parse_preview(
     except ParseError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"schema": schema, "preview": preview}
+
+
+# ---------------------- Validation ----------------------
+async def _load_sample_and_template(project_id: str, file_id: str, user: dict):
+    p = await _load_project(project_id, user)
+    try:
+        fid = ObjectId(file_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid file id")
+    db = get_db()
+    sample = await db.sample_files.find_one({"_id": fid, "project_id": p["_id"]})
+    if not sample:
+        raise HTTPException(status_code=404, detail="File not found")
+    tid = sample.get("mapped_template_id")
+    if not tid:
+        raise HTTPException(
+            status_code=400,
+            detail="This file is not mapped to a template. Map it first, then validate.",
+        )
+    template = await db.templates.find_one({"_id": tid, "project_id": p["_id"]})
+    if not template:
+        raise HTTPException(
+            status_code=400,
+            detail="Mapped template no longer exists. Re-map this file to a valid template.",
+        )
+    return sample, template
+
+
+@router.get("/projects/{project_id}/files/{file_id}/validate")
+async def validate_file(
+    project_id: str, file_id: str, user: dict = Depends(get_current_user)
+):
+    sample, template = await _load_sample_and_template(project_id, file_id, user)
+    return validate_sample(sample, template)
+
+
+@router.get("/projects/{project_id}/files/{file_id}/download-corrected")
+async def download_corrected_file(
+    project_id: str, file_id: str, user: dict = Depends(get_current_user)
+):
+    sample, template = await _load_sample_and_template(project_id, file_id, user)
+    payload, meta = build_corrected_csv(sample, template)
+    src_name = (sample.get("filename") or "file").rsplit(".", 1)[0]
+    out_name = f"{src_name}_corrected.csv"
+    return Response(
+        content=payload,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{out_name}"',
+            "X-Truncated": "true" if meta["truncated"] else "false",
+            "X-Total-Rows": str(meta["total_rows"]),
+            "X-Written-Rows": str(meta["written_rows"]),
+            "X-Delimiter": meta["delimiter"],
+            "Access-Control-Expose-Headers": "Content-Disposition, X-Truncated, X-Total-Rows, X-Written-Rows, X-Delimiter",
+        },
+    )

@@ -1,0 +1,36 @@
+{
+  "summary": "Iteration 4 (Validation Report UI + Download Corrected) fully validated. Backend: 37/37 pytest cases pass — 29 iteration 1-3 tests preserved and re-verified + 8 new iteration-4 tests (TestValidateEndpoint x5 + TestDownloadCorrected x3). New coverage: /validate returns 400 when unmapped; /validate report has all required keys (template_id/name/delimiter, match_score, headers.{template,sample,alignment,issues}, cells.issues, total_issues, resolved, truncated, total_rows, preview_rows); header-issue kinds RENAME (EmployeeID→Employee_ID sim=95%, EmailAddr→Email), MISSING (Name, DOB), EXTRA (FullName, BirthDate, Extra); cell issue for invalid Email includes expected_type='email' + human-readable suggestion; perfect-match sample yields total_issues=0 & resolved=true; PATCH string→email correction is reflected on next /validate; /download-corrected returns text/csv with template header row exactly, values reordered/renamed, missing template cols emit empty, date reformatted from yyyy-MM-dd to dd/MM/yyyy per template's date_format, pipe delimiter honoured, response headers X-Truncated / X-Total-Rows / X-Written-Rows / X-Delimiter + Access-Control-Expose-Headers all correctly emitted. Frontend Playwright verified end-to-end: login → project detail → template upload → sample upload with header/cell issues → click sample-validate-{id} → validation-panel-{id} appears with 5 RED headers (validation-header-red-{id}-*, titles include 'Rename EmployeeID → Employee_ID (similarity 95%)') and 1 YELLOW cell (validation-cell-yellow-{id}-*, title='Expected email, got invalid'); validation-truncation-{id} correctly HIDDEN for a 2-row sample; validation-resolved-{id} correctly HIDDEN when issues exist and VISIBLE for a perfect-match sample; Recheck button re-fetches and toasts; Download Corrected triggers a real browser download whose CSV first line is exactly 'Employee_ID,Name,DOB,Email' with data reordered ('E001,,,invalid' etc.) — matches the corrected-CSV contract; Unmapped sample row's Validate button has disabled=true. No blockers.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "validation.py: _align_headers() greedy fuzzy match uses first-good-enough per template column but picks 'best_si' per template col which is correct — however scores are compared with '> best_score', so identical-score sample cols never override each other (stable). OK.",
+    "validation.py: order_issue is appended even when there are already RENAME issues on all mismatched headers, but is only emitted when EVERY header is present. For UI clarity, consider excluding it when a RENAME already covers the same column, otherwise the panel may show both a rename and an order note for the same misalignment.",
+    "validation.py: _check_cell_value returns None for empty strings — matches 'no explicit required rule' comment, but any future 'required' flag on a template column would need a distinct code path.",
+    "validation.py: _reformat_date iterates DATE_PATTERNS in order and picks the FIRST regex that matches. For ambiguous inputs like '01/02/2020', the first pattern in DATE_PATTERNS decides the interpretation silently. Consider passing a hint (e.g. project locale) or refusing to reformat when >1 pattern matches.",
+    "routes/files.py: /download-corrected uses fastapi.responses.Response with hard-coded 'Access-Control-Expose-Headers' — good; CORS middleware config in server.py should also mirror this if CORS_ORIGINS is ever tightened.",
+    "ProjectDetail.jsx (frontend): ValidationPanel component is ~200 lines inside the same file. File already 1086 lines. Consider extracting ValidationPanel, HeaderIssueRow, ScoreBadge, IssueBadge into src/components/validation/*.jsx for maintainability.",
+    "ProjectDetail.jsx: The download() function builds a Blob from resp.data even though the backend already sets Content-Disposition. Downloading via URL.createObjectURL is fine for x-truncated header read, but a plain <a href={apiUrl}/> would work if the backend attaches the token via cookie. Not a bug.",
+    "ProjectDetail.jsx: sample-file-input is <input class='hidden'> so Playwright must use state='attached' with set_input_files — good to note for future test authors (also called out in iteration-2 context).",
+    "Backend: cell-issue detection is skipped for sample columns NOT aligned to any template column. This is the documented behaviour and correct; UI already renders RED for those headers so no cells need highlighting there.",
+    "MongoDB: templates.schema.columns stored inline is fine at this scale but any future partial column update (e.g. concurrent PATCH on col 0 & col 1) races because the whole array is $set back. Consider positional operator or optimistic version field later."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (appended 8 iteration-4 tests: TestValidateEndpoint + TestDownloadCorrected)"
+  ],
+  "success_rate": {"backend": "100% (37/37)", "frontend": "100% (all iteration-4 UI checkpoints pass)"},
+  "test_credentials": "Admin: Prantik_b@rollingarrays.tech / 8011 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "TEST_Iter4_UI_* project created via UI Playwright. Backend tests create TEST_Parse_*, TEST_Pipe_*, TEST_DLPipe_*, TEST_Learn_*, TEST_LScope_* projects with in-fixture teardown (cascade deletes templates + samples). Recheck test now uses a uuid-suffixed unique header 'Recheck_H_{6hex}' to avoid collision with the owner-scoped learning system which had already voted 'Contact' → email via TestColumnPatch and TestLearningSystem tests.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Run: `python -m pytest backend/tests/backend_test.py -v` (37 tests, ~9s with xdist 2 workers, loadscope). Iteration-4 tests live in classes TestValidateEndpoint and TestDownloadCorrected at the bottom of backend_test.py. Helpers _upload_template_csv / _upload_sample / _map_sample sit above these classes and are reusable. Key learning-system caveat: the admin's owner-scoped learned_types collection is NEVER cleaned up between runs, so any test that uploads a template with a common header (e.g. 'Contact', 'Employee_ID') MAY receive an auto-applied learned type from prior runs — always use uuid-suffixed headers for tests that assert on the auto-inferred type. Frontend testids for validation UI are: sample-validate-{fileId}, validation-panel-{fileId}, validation-recheck-{fileId}, validation-download-{fileId}, validation-truncation-{fileId}, validation-resolved-{fileId}, validation-header-issue-{fileId}-{i}, validation-header-red-{fileId}-{sampleColIndex}, validation-cell-yellow-{fileId}-{row}-{col}. The template-file-input and sample-file-input are <input class='hidden'> — always use page.set_input_files directly, NOT click-then-choose. To reach the samples upload UI you MUST first click data-testid='step-samples' (default step is 'templates').",
+  "rca of the issue": "N/A — no failing flows this iteration."
+}

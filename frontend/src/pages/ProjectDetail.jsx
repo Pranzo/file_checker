@@ -12,6 +12,10 @@ import {
   CaretDown,
   CaretUp,
   Sparkle,
+  ShieldCheck,
+  ArrowsClockwise,
+  DownloadSimple,
+  XCircle,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import api, { formatApiErrorDetail } from "@/lib/api";
@@ -608,8 +612,18 @@ function SamplesSection({ projectId, project, templates, files, reload }) {
 
 function SampleRow({ file, templates, onDelete, onMap }) {
   const [expanded, setExpanded] = useState(false);
+  const [validating, setValidating] = useState(false);
   const mapped = templates.find((t) => t.id === file.mapped_template_id);
   const status = file.mapping_status;
+
+  const openValidate = () => {
+    if (!mapped) {
+      toast.error("Map this file to a template first.");
+      return;
+    }
+    setValidating((v) => !v);
+    setExpanded(false);
+  };
 
   return (
     <div className="bg-[hsl(var(--surface))]" data-testid={`sample-row-${file.id}`}>
@@ -642,7 +656,23 @@ function SampleRow({ file, templates, onDelete, onMap }) {
         </div>
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setExpanded((v) => !v)}
+            onClick={openValidate}
+            disabled={!mapped}
+            className={`label-eyebrow px-3 py-2 border flex items-center gap-1 ${
+              validating
+                ? "border-primary bg-primary/10 text-primary"
+                : "border-border hover:bg-muted disabled:opacity-40 disabled:hover:bg-transparent"
+            }`}
+            data-testid={`sample-validate-${file.id}`}
+          >
+            <ShieldCheck size={14} weight="bold" />
+            {validating ? "Close" : "Validate"}
+          </button>
+          <button
+            onClick={() => {
+              setExpanded((v) => !v);
+              setValidating(false);
+            }}
             className="label-eyebrow px-3 py-2 border border-border hover:bg-muted flex items-center gap-1"
             data-testid={`sample-toggle-${file.id}`}
           >
@@ -660,6 +690,9 @@ function SampleRow({ file, templates, onDelete, onMap }) {
         </div>
       </div>
       {expanded && <PreviewTable preview={file.preview} />}
+      {validating && mapped && (
+        <ValidationPanel file={file} template={mapped} />
+      )}
     </div>
   );
 }
@@ -684,6 +717,308 @@ const StatusPill = ({ status }) => {
   const cfg = map[status] || map.unmapped;
   return <span className={`label-eyebrow px-2 py-1 border ${cfg.cls}`}>{cfg.label}</span>;
 };
+
+function ValidationPanel({ file, template }) {
+  const [report, setReport] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get(`/projects/${file.project_id}/files/${file.id}/validate`);
+      setReport(data);
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [file.project_id, file.id]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const recheck = async () => {
+    await load();
+    toast.success("Re-checked against the latest template");
+  };
+
+  const download = async () => {
+    setDownloading(true);
+    try {
+      const resp = await api.get(
+        `/projects/${file.project_id}/files/${file.id}/download-corrected`,
+        { responseType: "blob" }
+      );
+      const blob = new Blob([resp.data], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const src = (file.filename || "file").replace(/\.[^.]+$/, "");
+      a.href = url;
+      a.download = `${src}_corrected.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      const truncated = resp.headers?.["x-truncated"] === "true";
+      toast.success(truncated ? "Downloaded (first 50 rows only)" : "Corrected file downloaded");
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || e.message);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  if (loading && !report) {
+    return (
+      <div className="border-t border-border p-6 label-eyebrow animate-pulse" data-testid={`validation-loading-${file.id}`}>
+        Analyzing…
+      </div>
+    );
+  }
+  if (!report) return null;
+
+  const headerIssues = report.headers.issues || [];
+  const cellIssues = report.cells.issues || [];
+  // sample_col index -> best header issue for that column
+  const badCols = {};
+  for (const iss of headerIssues) {
+    if (iss.sample_index != null) badCols[iss.sample_index] = iss;
+  }
+  const missingCols = headerIssues.filter((i) => i.kind === "missing");
+  // (row, sample_col) -> issue
+  const cellMap = new Map();
+  for (const c of cellIssues) cellMap.set(`${c.row}:${c.sample_col}`, c);
+
+  return (
+    <div
+      className="border-t border-border bg-[hsl(var(--muted))]/40"
+      data-testid={`validation-panel-${file.id}`}
+    >
+      {/* Header bar */}
+      <div className="flex items-center justify-between gap-4 flex-wrap px-6 py-4 border-b border-border bg-[hsl(var(--surface))]">
+        <div className="flex items-center gap-4 flex-wrap">
+          <div>
+            <div className="label-eyebrow">Validation Report</div>
+            <div className="font-bold tracking-tight text-lg mt-0.5">
+              vs. <span className="text-primary">{report.template_name}</span>
+            </div>
+          </div>
+          <ScoreBadge score={report.match_score} />
+          <IssueBadge count={headerIssues.length} label="Header Issues" tone="red" />
+          <IssueBadge count={cellIssues.length} label="Cell Issues" tone="yellow" />
+          {report.resolved && (
+            <span
+              className="label-eyebrow px-3 py-1 border border-[hsl(var(--success))] text-[hsl(var(--success))] inline-flex items-center gap-1"
+              data-testid={`validation-resolved-${file.id}`}
+            >
+              <CheckCircle size={14} weight="bold" /> All conflicts resolved
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={recheck}
+            disabled={loading}
+            className="label-eyebrow px-3 py-2 border border-border hover:bg-muted flex items-center gap-1 disabled:opacity-50"
+            data-testid={`validation-recheck-${file.id}`}
+          >
+            <ArrowsClockwise size={14} weight="bold" />
+            {loading ? "Checking…" : "Recheck"}
+          </button>
+          <button
+            onClick={download}
+            disabled={downloading}
+            className="bg-primary text-primary-foreground px-4 py-2 font-bold uppercase tracking-tight text-sm border border-primary hover:bg-[hsl(var(--primary-hover))] flex items-center gap-2 disabled:opacity-50"
+            data-testid={`validation-download-${file.id}`}
+          >
+            <DownloadSimple size={14} weight="bold" />
+            {downloading ? "Preparing…" : "Download Corrected"}
+          </button>
+        </div>
+      </div>
+
+      {/* Truncation banner */}
+      {report.truncated && (
+        <div
+          className="mx-6 mt-4 border border-[hsl(var(--warning-highlight))] bg-[hsl(var(--warning-bg))] px-4 py-3 text-sm flex items-start gap-2"
+          data-testid={`validation-truncation-${file.id}`}
+        >
+          <Warning size={16} weight="bold" className="text-[hsl(var(--warning-highlight))] mt-0.5 flex-shrink-0" />
+          <div>
+            <div className="font-bold tracking-tight">Only first 50 rows available</div>
+            <div className="text-muted-foreground mt-1">
+              Original file contained <span className="font-mono font-bold text-foreground">{report.total_rows}</span> rows.
+              The downloaded corrected file will include only the first 50 rows (system limit).
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Header issues */}
+      {headerIssues.length > 0 && (
+        <div className="p-6">
+          <div className="label-eyebrow mb-3">Header Issues ({headerIssues.length})</div>
+          <div className="space-y-px bg-border border border-border">
+            {headerIssues.map((iss, i) => (
+              <HeaderIssueRow key={i} issue={iss} testid={`validation-header-issue-${file.id}-${i}`} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Highlighted preview grid */}
+      <div className="px-6 pb-6">
+        <div className="label-eyebrow mb-3">Data Preview · issues highlighted</div>
+        <div className="border border-border overflow-x-auto max-h-[420px]">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                <th className="grid-cell grid-header text-left">#</th>
+                {(report.headers.sample || []).map((h, si) => {
+                  const bad = badCols[si];
+                  return (
+                    <th
+                      key={si}
+                      className={`grid-cell grid-header text-left ${
+                        bad ? "bg-[hsl(var(--error-bg))] text-[hsl(var(--error-highlight))]" : ""
+                      }`}
+                      title={bad?.suggestion || ""}
+                      data-testid={
+                        bad ? `validation-header-red-${file.id}-${si}` : undefined
+                      }
+                    >
+                      <div className="flex items-center gap-1">
+                        {bad && <XCircle size={12} weight="fill" />}
+                        <span className="truncate">{h}</span>
+                      </div>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {((file.preview && file.preview.rows) || []).map((row, ri) => (
+                <tr key={ri} className="hover:bg-muted">
+                  <td className="grid-cell text-muted-foreground">{ri + 1}</td>
+                  {row.map((cell, ci) => {
+                    const issue = cellMap.get(`${ri}:${ci}`);
+                    return (
+                      <td
+                        key={ci}
+                        className={`grid-cell ${
+                          issue
+                            ? "bg-[hsl(var(--warning-bg))] text-[hsl(var(--warning-highlight))] border-l-2 border-l-[hsl(var(--warning-highlight))]"
+                            : ""
+                        }`}
+                        title={issue?.suggestion || ""}
+                        data-testid={
+                          issue ? `validation-cell-yellow-${file.id}-${ri}-${ci}` : undefined
+                        }
+                      >
+                        <div className="flex items-center gap-1">
+                          {issue && <Warning size={10} weight="fill" />}
+                          <span className="truncate">{cell || <em className="text-muted-foreground">empty</em>}</span>
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Actionable suggestions sidebar (rendered as full section on wide layouts, stacked otherwise) */}
+      {(missingCols.length > 0 || cellIssues.length > 0) && (
+        <div className="border-t border-border p-6 bg-[hsl(var(--surface))]">
+          <div className="label-eyebrow mb-3">Actionable Suggestions</div>
+          <div className="grid gap-4 md:grid-cols-2">
+            {missingCols.length > 0 && (
+              <div>
+                <div className="terminal-line font-bold mb-2 text-[hsl(var(--destructive))]">
+                  Missing columns ({missingCols.length})
+                </div>
+                <ul className="space-y-1">
+                  {missingCols.map((m, i) => (
+                    <li key={i} className="terminal-line text-muted-foreground">
+                      · {m.suggestion}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {cellIssues.length > 0 && (
+              <div>
+                <div className="terminal-line font-bold mb-2 text-[hsl(var(--warning-highlight))]">
+                  Cell fixes ({cellIssues.length})
+                </div>
+                <ul className="space-y-1 max-h-[240px] overflow-y-auto pr-2">
+                  {cellIssues.slice(0, 40).map((c, i) => (
+                    <li key={i} className="terminal-line text-muted-foreground">
+                      · Row {c.row + 1}, {c.column_name}: {c.suggestion}
+                    </li>
+                  ))}
+                  {cellIssues.length > 40 && (
+                    <li className="terminal-line text-muted-foreground">
+                      … and {cellIssues.length - 40} more
+                    </li>
+                  )}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HeaderIssueRow({ issue, testid }) {
+  const map = {
+    missing: { label: "MISSING", cls: "border-[hsl(var(--destructive))] text-[hsl(var(--destructive))]" },
+    extra: { label: "EXTRA", cls: "border-[hsl(var(--warning-highlight))] text-[hsl(var(--warning-highlight))]" },
+    rename: { label: "RENAME", cls: "border-primary text-primary" },
+    order: { label: "ORDER", cls: "border-[hsl(var(--warning-highlight))] text-[hsl(var(--warning-highlight))]" },
+  };
+  const cfg = map[issue.kind] || { label: issue.kind.toUpperCase(), cls: "border-border" };
+  return (
+    <div className="bg-[hsl(var(--surface))] px-4 py-3 flex items-start gap-3" data-testid={testid}>
+      <span className={`label-eyebrow px-2 py-0.5 border ${cfg.cls} shrink-0`}>{cfg.label}</span>
+      <div className="text-sm">{issue.suggestion}</div>
+    </div>
+  );
+}
+
+function ScoreBadge({ score }) {
+  const s = Math.round(Number(score) || 0);
+  let cls = "border-[hsl(var(--destructive))] text-[hsl(var(--destructive))]";
+  if (s >= 85) cls = "border-[hsl(var(--success))] text-[hsl(var(--success))]";
+  else if (s >= 60) cls = "border-[hsl(var(--warning-highlight))] text-[hsl(var(--warning-highlight))]";
+  return (
+    <div className={`px-3 py-1.5 border-2 ${cls}`}>
+      <div className="label-eyebrow leading-none">Match Score</div>
+      <div className="font-mono font-black text-lg leading-tight">{s}%</div>
+    </div>
+  );
+}
+
+function IssueBadge({ count, label, tone }) {
+  const cls =
+    count === 0
+      ? "border-[hsl(var(--success))] text-[hsl(var(--success))]"
+      : tone === "red"
+      ? "border-[hsl(var(--destructive))] text-[hsl(var(--destructive))]"
+      : "border-[hsl(var(--warning-highlight))] text-[hsl(var(--warning-highlight))]";
+  return (
+    <div className={`px-3 py-1.5 border ${cls}`}>
+      <div className="label-eyebrow leading-none">{label}</div>
+      <div className="font-mono font-black text-lg leading-tight">{count}</div>
+    </div>
+  );
+}
 
 function PreviewTable({ preview }) {
   if (!preview?.headers?.length) return null;
