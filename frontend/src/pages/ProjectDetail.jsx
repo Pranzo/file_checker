@@ -11,6 +11,7 @@ import {
   Question,
   CaretDown,
   CaretUp,
+  Sparkle,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import api, { formatApiErrorDetail } from "@/lib/api";
@@ -20,18 +21,21 @@ export default function ProjectDetail() {
   const [project, setProject] = useState(null);
   const [templates, setTemplates] = useState([]);
   const [files, setFiles] = useState([]);
+  const [columnConfig, setColumnConfig] = useState({ types: [], date_formats: [] });
   const [step, setStep] = useState("templates");
 
   const load = useCallback(async () => {
     try {
-      const [p, t, f] = await Promise.all([
+      const [p, t, f, cfg] = await Promise.all([
         api.get(`/projects/${id}`),
         api.get(`/projects/${id}/templates`),
         api.get(`/projects/${id}/files`),
+        api.get(`/catalog/column-config`),
       ]);
       setProject(p.data);
       setTemplates(t.data);
       setFiles(f.data);
+      setColumnConfig(cfg.data);
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail) || e.message);
     }
@@ -57,7 +61,16 @@ export default function ProjectDetail() {
 
       <div className="mb-8 flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
         <div>
-          <div className="label-eyebrow mb-2">Project</div>
+          <div className="label-eyebrow mb-2 flex items-center gap-3">
+            <span>Project</span>
+            <span
+              className="label-eyebrow px-2 py-0.5 border border-border text-muted-foreground"
+              data-testid="project-delimiter-label"
+              title="Default CSV delimiter"
+            >
+              {project.default_delimiter === "pipe" ? "PIPE  |" : "COMMA  ,"}
+            </span>
+          </div>
           <h1 className="text-4xl font-black tracking-tighter" data-testid="project-title">{project.name}</h1>
           {project.description && (
             <p className="text-sm text-muted-foreground mt-3 max-w-2xl">{project.description}</p>
@@ -90,9 +103,21 @@ export default function ProjectDetail() {
       </div>
 
       {step === "templates" ? (
-        <TemplatesSection projectId={id} templates={templates} reload={load} />
+        <TemplatesSection
+          projectId={id}
+          project={project}
+          templates={templates}
+          columnConfig={columnConfig}
+          reload={load}
+        />
       ) : (
-        <SamplesSection projectId={id} templates={templates} files={files} reload={load} />
+        <SamplesSection
+          projectId={id}
+          project={project}
+          templates={templates}
+          files={files}
+          reload={load}
+        />
       )}
     </div>
   );
@@ -129,9 +154,10 @@ function StepButton({ active, num, title, hint, onClick, testid }) {
 }
 
 /* ---------------------- Templates section ---------------------- */
-function TemplatesSection({ projectId, templates, reload }) {
+function TemplatesSection({ projectId, project, templates, columnConfig, reload }) {
   const [uploading, setUploading] = useState(false);
   const [nameOverride, setNameOverride] = useState("");
+  const [delimiterOverride, setDelimiterOverride] = useState(project.default_delimiter || "comma");
   const [expanded, setExpanded] = useState(null);
   const inputRef = useRef(null);
 
@@ -143,7 +169,8 @@ function TemplatesSection({ projectId, templates, reload }) {
     if (!file) return;
     const form = new FormData();
     form.append("file", file);
-    const params = nameOverride.trim() ? { name: nameOverride.trim() } : {};
+    const params = { delimiter: delimiterOverride };
+    if (nameOverride.trim()) params.name = nameOverride.trim();
     setUploading(true);
     try {
       await api.post(`/projects/${projectId}/templates`, form, { params });
@@ -168,6 +195,16 @@ function TemplatesSection({ projectId, templates, reload }) {
     }
   };
 
+  const updateColumn = async (templateId, order, patch) => {
+    try {
+      await api.patch(`/projects/${projectId}/templates/${templateId}/columns/${order}`, patch);
+      toast.success("Type updated — system learned your preference");
+      reload();
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || err.message);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="surface-panel p-6">
@@ -178,7 +215,28 @@ function TemplatesSection({ projectId, templates, reload }) {
               Upload a clean CSV/XLSX. Its headers, column order, data types, and date formats become the validation rules.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div
+              className="inline-flex border border-border"
+              data-testid="template-delimiter-toggle"
+              title="Override this template's delimiter"
+            >
+              {["comma", "pipe"].map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => setDelimiterOverride(opt)}
+                  data-testid={`template-delimiter-${opt}`}
+                  className={`label-eyebrow px-3 py-2 ${
+                    delimiterOverride === opt
+                      ? "bg-primary text-primary-foreground"
+                      : "hover:bg-muted"
+                  }`}
+                >
+                  {opt === "pipe" ? "PIPE |" : "COMMA ,"}
+                </button>
+              ))}
+            </div>
             <input
               value={nameOverride}
               onChange={(e) => setNameOverride(e.target.value)}
@@ -223,7 +281,12 @@ function TemplatesSection({ projectId, templates, reload }) {
                     <FileText size={16} weight="bold" />
                   </div>
                   <div className="min-w-0">
-                    <div className="font-bold tracking-tight truncate">{t.name}</div>
+                    <div className="font-bold tracking-tight truncate flex items-center gap-2">
+                      <span className="truncate">{t.name}</span>
+                      <span className="label-eyebrow px-2 py-0.5 border border-border text-muted-foreground shrink-0">
+                        {t.delimiter === "pipe" ? "PIPE |" : "COMMA ,"}
+                      </span>
+                    </div>
                     <div className="terminal-line text-muted-foreground truncate">
                       {t.filename} · {t.schema?.columns?.length ?? 0} cols · {t.schema?.row_count ?? 0} sample rows
                     </div>
@@ -248,7 +311,13 @@ function TemplatesSection({ projectId, templates, reload }) {
                   </button>
                 </div>
               </div>
-              {expanded === t.id && <SchemaTable schema={t.schema} />}
+              {expanded === t.id && (
+                <SchemaTable
+                  schema={t.schema}
+                  columnConfig={columnConfig}
+                  onUpdate={(order, patch) => updateColumn(t.id, order, patch)}
+                />
+              )}
             </div>
           ))}
         </div>
@@ -257,8 +326,10 @@ function TemplatesSection({ projectId, templates, reload }) {
   );
 }
 
-function SchemaTable({ schema }) {
+function SchemaTable({ schema, columnConfig, onUpdate }) {
   if (!schema?.columns?.length) return null;
+  const types = columnConfig?.types || [];
+  const formats = columnConfig?.date_formats || [];
   return (
     <div className="border-t border-border overflow-x-auto">
       <table className="w-full border-collapse">
@@ -267,7 +338,7 @@ function SchemaTable({ schema }) {
             <th className="grid-cell grid-header text-left">#</th>
             <th className="grid-cell grid-header text-left">Column</th>
             <th className="grid-cell grid-header text-left">Type</th>
-            <th className="grid-cell grid-header text-left">Format</th>
+            <th className="grid-cell grid-header text-left">Date Format</th>
             <th className="grid-cell grid-header text-left">Samples</th>
           </tr>
         </thead>
@@ -275,11 +346,51 @@ function SchemaTable({ schema }) {
           {schema.columns.map((c) => (
             <tr key={c.order} className="hover:bg-muted">
               <td className="grid-cell text-muted-foreground">{c.order + 1}</td>
-              <td className="grid-cell font-bold">{c.name}</td>
-              <td className="grid-cell">
-                <TypePill type={c.type} />
+              <td className="grid-cell font-bold">
+                <div className="flex items-center gap-2">
+                  <span className="truncate">{c.name}</span>
+                  {c.learned && (
+                    <span
+                      title="Applied from learned type"
+                      className="label-eyebrow px-1.5 py-0.5 border border-primary text-primary inline-flex items-center gap-1"
+                      data-testid={`schema-learned-${c.order}`}
+                    >
+                      <Sparkle size={10} weight="fill" /> LEARNED
+                    </span>
+                  )}
+                </div>
               </td>
-              <td className="grid-cell text-muted-foreground">{c.date_format || "—"}</td>
+              <td className="grid-cell">
+                <select
+                  value={c.type}
+                  onChange={(e) => onUpdate(c.order, { type: e.target.value })}
+                  data-testid={`schema-type-${c.order}`}
+                  className={`bg-transparent border px-2 py-1 font-mono text-xs outline-none focus:border-primary ${
+                    TYPE_COLORS[c.type] || TYPE_COLORS.string
+                  }`}
+                >
+                  {types.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+              </td>
+              <td className="grid-cell">
+                {c.type === "date" ? (
+                  <select
+                    value={c.date_format || ""}
+                    onChange={(e) => onUpdate(c.order, { date_format: e.target.value })}
+                    data-testid={`schema-format-${c.order}`}
+                    className="bg-transparent border border-border px-2 py-1 font-mono text-xs outline-none focus:border-primary"
+                  >
+                    <option value="">—</option>
+                    {formats.map((f) => (
+                      <option key={f} value={f}>{f}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="text-muted-foreground">—</span>
+                )}
+              </td>
               <td className="grid-cell text-muted-foreground truncate">
                 {(c.sample_values || []).join(" | ") || "—"}
               </td>
@@ -294,8 +405,10 @@ function SchemaTable({ schema }) {
 const TYPE_COLORS = {
   string: "border-border text-muted-foreground",
   integer: "border-primary text-primary",
+  float: "border-primary text-primary",
   number: "border-primary text-primary",
   date: "border-[hsl(var(--warning-highlight))] text-[hsl(var(--warning-highlight))]",
+  email: "border-[hsl(var(--success))] text-[hsl(var(--success))]",
   boolean: "border-[hsl(var(--success))] text-[hsl(var(--success))]",
 };
 
@@ -306,7 +419,7 @@ const TypePill = ({ type }) => (
 );
 
 /* ---------------------- Samples section ---------------------- */
-function SamplesSection({ projectId, templates, files, reload }) {
+function SamplesSection({ projectId, project, templates, files, reload }) {
   const [uploading, setUploading] = useState(false);
   const [truncationPrompt, setTruncationPrompt] = useState(null); // {files:File[]}
   const [pendingFiles, setPendingFiles] = useState(null);
@@ -385,6 +498,10 @@ function SamplesSection({ projectId, templates, files, reload }) {
             <h2 className="text-2xl font-bold tracking-tight">Sample Data Files</h2>
             <p className="text-sm text-muted-foreground mt-1 max-w-xl">
               Bulk upload multiple CSV/XLSX. Filenames are auto-matched to templates via fuzzy string matching (≥85% confidence).
+              CSVs parse with the matched template&apos;s delimiter, falling back to project default{" "}
+              <span className="font-mono font-bold">
+                {project.default_delimiter === "pipe" ? "|" : ","}
+              </span>.
             </p>
           </div>
           <div className="flex items-center gap-2">

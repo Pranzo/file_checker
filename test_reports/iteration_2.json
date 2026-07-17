@@ -1,0 +1,39 @@
+{
+  "summary": "Iteration 2 fully validated. Backend: 29/29 pytest cases pass (14 iteration-1 tests preserved + 15 new iteration-2 tests). New coverage: /api/catalog/column-config returns exact 7 types & date_formats with dd/MM/yyyy; per-project default_delimiter (comma/pipe) creates+returns+PATCHes+400 on invalid; template upload with ?delimiter=pipe parses pipe CSV into 4 columns (headers do NOT collapse); template inherits project default_delimiter when unspecified; email type auto-detection; float-vs-integer separation; PATCH /projects/{pid}/templates/{tid}/columns/{order} updates type (learned=true), 400 on invalid type/order, date_format is cleared when type moves off 'date'; LEARNING system activates on 2nd correction and auto-applies email type on 3rd template upload with same header, ALSO on differently-cased/punctuated header (Contact_Email vs CONTACT-EMAIL) via normalize_header; corrections are scoped to owner_email (secondary user does NOT inherit admin's learned types). Frontend Playwright verified: comma/pipe toggle in Create Project modal, PIPE badge on project card, project-delimiter-label in header ('PIPE |'), template-delimiter-toggle defaults to project default, pipe CSV upload renders 4-column schema table with schema-type-0..3 selects (all 7 type options), DOB detected date + schema-format-2 shows 'dd/MM/yyyy' present in options, changing type triggers LEARNED pill (schema-learned-0). No blockers.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "ProjectDetail — Templates section", "issues": ["Delimiter toggle buttons (COMMA , / PIPE |) are compact but readable; the active-state highlight (blue fill) is clear. No action needed."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "parsing.py: _infer_column_type priority is date > email > integer > float > boolean > string. Note: email check uses `all(...)` which means a single non-email row will drop it back to string — reasonable but strict. Consider majority-vote (>=80%) parity with the date-detection branch for consistency in future.",
+    "routes/files.py: _load_learned_hints reconstructs the normalized header via `doc['_id'].split(':', 1)[-1]` — works but fragile. Since each doc already stores 'header': norm as a field, prefer using that field directly (already saved via $set).",
+    "routes/files.py: `_record_correction` only fires when payload.type is not None — so a pure date_format change does NOT record a vote. This is correct semantically (learning is on TYPE), just calling it out.",
+    "routes/files.py: PATCH allows empty-string date_format (`payload.date_format not in DATE_FORMAT_CHOICES + [\"\"]`). Fine as a clearing sentinel — worth adding a comment.",
+    "routes/files.py: When `payload.type is None` but `payload.date_format` is provided AND the column's stored type is not 'date', the endpoint currently sets date_format anyway. Consider rejecting or ignoring — minor.",
+    "routes/files.py: _load_learned_hints requires >=2 votes to activate. Threshold is hard-coded; consider making it a constant at module top for clarity.",
+    "routes/projects.py: `_validate_delimiter` is imported into files.py — good reuse. Consider promoting to a shared module (`utils.py`) later since files.py imports from routes.projects a fair amount.",
+    "Frontend (ProjectDetail.jsx): schema-format select uses `<option value=''>—</option>` as a clearing option; that sends `date_format: ''` which the backend treats as None — correct, but ideally omit the field entirely to reduce coupling.",
+    "Frontend: template-delimiter-toggle and project-delimiter-toggle share the same CSS structure — could be extracted into a `<DelimiterToggle />` component.",
+    "MongoDB _id in learned_types collection is a synthetic string `{email}:{norm}` — safe to serialize but note it's non-ObjectId; ensure it isn't ever returned raw by any endpoint (verified: not exposed).",
+    "Auth ensure_indexes should also create index on learned_types.owner_email for scan efficiency (referenced files list says it does — good)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (appended 15 iteration-2 tests: TestColumnConfigCatalog, TestProjectDelimiter, TestTemplateDelimiter, TestTypeDetection, TestColumnPatch, TestLearningSystem)"
+  ],
+  "success_rate": {"backend": "100% (29/29)", "frontend": "100% (all iteration-2 UI checkpoints pass)"},
+  "test_credentials": "Admin: Prantik_b@rollingarrays.tech / 8011 (from /app/memory/test_credentials.md).",
+  "seed_data_creation": "All new tests self-scope with TEST_* project names and uuid-suffixed header names to avoid learned_types collision across runs. Cleanup happens in-fixture (project delete cascades templates & samples). Learned_types documents from TEST runs are left in DB (no delete endpoint exposed) — they are isolated by unique header suffix per run and by owner scope.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Run: `python -m pytest backend/tests/backend_test.py -v` from /app. All 29 tests pass in ~7s (xdist 2 workers). Iteration-1 (14) + Iteration-2 (15) coexist in a single file. For the learning system: threshold is >=2 votes and votes are keyed by `{owner_email}:{normalized_header}`; use uuid-suffixed headers in new tests to prevent state bleed. UI has data-testids: project-delimiter-toggle/{comma,pipe}, project-delimiter-badge-{id}, project-delimiter-label, template-delimiter-toggle/{comma,pipe}, schema-type-{order}, schema-format-{order}, schema-learned-{order}. Sample-file-input is a hidden <input class='hidden'> — trigger via `page.set_input_files` directly (skip visibility wait) or click the visible 'UPLOAD FILES' button first.",
+  "rca of the issue": "N/A — no failing flows this iteration."
+}

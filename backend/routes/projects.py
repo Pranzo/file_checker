@@ -17,11 +17,20 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: Optional[str] = Field(default=None, max_length=500)
+    default_delimiter: str = Field(default="comma")
 
 
 class ProjectUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     description: Optional[str] = Field(default=None, max_length=500)
+    default_delimiter: Optional[str] = Field(default=None)
+
+
+def _validate_delimiter(value: str) -> str:
+    v = (value or "comma").lower()
+    if v not in ("comma", "pipe"):
+        raise HTTPException(status_code=400, detail="Delimiter must be 'comma' or 'pipe'")
+    return v
 
 
 def _to_public(p: dict) -> dict:
@@ -30,6 +39,7 @@ def _to_public(p: dict) -> dict:
         "name": p["name"],
         "description": p.get("description"),
         "owner_email": p.get("owner_email"),
+        "default_delimiter": p.get("default_delimiter", "comma"),
         "created_at": p["created_at"].isoformat()
         if isinstance(p.get("created_at"), datetime)
         else str(p.get("created_at", "")),
@@ -61,6 +71,7 @@ async def create_project(payload: ProjectCreate, user: dict = Depends(get_curren
         "name": payload.name.strip(),
         "description": (payload.description or "").strip() or None,
         "owner_email": user["email"],
+        "default_delimiter": _validate_delimiter(payload.default_delimiter),
         "created_at": datetime.now(timezone.utc),
     }
     r = await db.projects.insert_one(doc)
@@ -103,6 +114,8 @@ async def update_project(
         updates["name"] = payload.name.strip()
     if payload.description is not None:
         updates["description"] = payload.description.strip() or None
+    if payload.default_delimiter is not None:
+        updates["default_delimiter"] = _validate_delimiter(payload.default_delimiter)
     if updates:
         await get_db().projects.update_one({"_id": p["_id"]}, {"$set": updates})
         p.update(updates)

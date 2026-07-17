@@ -325,3 +325,4 @@ async def ensure_indexes() -> None:
     await db.projects.create_index([("owner_email", 1), ("created_at", -1)])
     await db.templates.create_index([("project_id", 1), ("name", 1)])
     await db.sample_files.create_index([("project_id", 1), ("created_at", -1)])
+    await db.learned_types.create_index([("owner_email", 1), ("header", 1)])

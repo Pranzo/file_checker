@@ -11,8 +11,15 @@ from pydantic import BaseModel
 from auth import get_current_user
 from catalog import DOMAIN_FILES, match_filename_to_template
 from db import get_db
-from parsing import ParseError, parse_file_schema, read_sample_preview
-from routes.projects import _load_project
+from parsing import (
+    COLUMN_TYPES,
+    DATE_FORMAT_CHOICES,
+    ParseError,
+    normalize_header,
+    parse_file_schema,
+    read_sample_preview,
+)
+from routes.projects import _load_project, _validate_delimiter
 
 router = APIRouter(prefix="/api", tags=["files"])
 
@@ -25,6 +32,7 @@ def _serialize_template(t: dict) -> dict:
         "project_id": str(t["project_id"]),
         "name": t["name"],
         "filename": t["filename"],
+        "delimiter": t.get("delimiter", "comma"),
         "schema": t.get("schema"),
         "created_at": t["created_at"].isoformat()
         if isinstance(t.get("created_at"), datetime)
@@ -37,6 +45,7 @@ def _serialize_sample(f: dict) -> dict:
         "id": str(f["_id"]),
         "project_id": str(f["project_id"]),
         "filename": f["filename"],
+        "delimiter": f.get("delimiter", "comma"),
         "mapped_template_id": str(f["mapped_template_id"]) if f.get("mapped_template_id") else None,
         "mapping_status": f.get("mapping_status"),
         "mapping_score": f.get("mapping_score"),
@@ -68,6 +77,58 @@ async def get_domain_files():
     return {"domain_files": DOMAIN_FILES}
 
 
+@router.get("/catalog/column-config")
+async def get_column_config():
+    """Options the UI uses to render editable type/date-format dropdowns."""
+    return {"types": COLUMN_TYPES, "date_formats": DATE_FORMAT_CHOICES}
+
+
+async def _load_learned_hints(db, owner_email: str) -> dict:
+    """Return { normalized_header: {"type": ..., "date_format": ...} } aggregated
+    across all corrections this owner has made. Each header keeps a running vote
+    tally and we pick the majority type. Requires at least 2 corrections to activate.
+    """
+    hints: dict = {}
+    cursor = db.learned_types.find({"owner_email": owner_email})
+    async for doc in cursor:
+        type_counts = doc.get("type_counts") or {}
+        if not type_counts:
+            continue
+        # Sum of votes; only apply when >= 2 total corrections
+        total = sum(type_counts.values())
+        if total < 2:
+            continue
+        best_type = max(type_counts.items(), key=lambda kv: kv[1])[0]
+        fmt_counts = (doc.get("date_format_counts") or {})
+        best_fmt = None
+        if fmt_counts:
+            best_fmt = max(fmt_counts.items(), key=lambda kv: kv[1])[0]
+        hints[doc["_id"].split(":", 1)[-1]] = {
+            "type": best_type,
+            "date_format": best_fmt if best_type == "date" else None,
+        }
+    return hints
+
+
+async def _record_correction(
+    db, owner_email: str, header: str, new_type: str, new_date_format: Optional[str]
+):
+    """Increment the vote for (header, type). Used every time a user changes a column type."""
+    norm = normalize_header(header)
+    key = f"{owner_email}:{norm}"
+    update = {
+        "$inc": {f"type_counts.{new_type}": 1},
+        "$set": {
+            "owner_email": owner_email,
+            "header": norm,
+            "updated_at": datetime.now(timezone.utc),
+        },
+    }
+    if new_type == "date" and new_date_format:
+        update["$inc"][f"date_format_counts.{new_date_format}"] = 1
+    await db.learned_types.update_one({"_id": key}, update, upsert=True)
+
+
 # ---------------------- Templates ----------------------
 @router.get("/projects/{project_id}/templates")
 async def list_templates(project_id: str, user: dict = Depends(get_current_user)):
@@ -86,12 +147,19 @@ async def upload_template(
     project_id: str,
     file: UploadFile = File(...),
     name: Optional[str] = None,
+    delimiter: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
     p = await _load_project(project_id, user)
     content = await _read_upload(file)
+    # Resolve delimiter: explicit arg > project default > "comma"
+    resolved = _validate_delimiter(delimiter or p.get("default_delimiter") or "comma")
+    db = get_db()
+    hints = await _load_learned_hints(db, user["email"])
     try:
-        schema = parse_file_schema(file.filename or "template", content)
+        schema = parse_file_schema(
+            file.filename or "template", content, delimiter=resolved, learned_hints=hints
+        )
     except ParseError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -100,10 +168,11 @@ async def upload_template(
         "project_id": p["_id"],
         "name": template_name,
         "filename": file.filename,
+        "delimiter": resolved,
         "schema": schema,
         "created_at": datetime.now(timezone.utc),
     }
-    r = await get_db().templates.insert_one(doc)
+    r = await db.templates.insert_one(doc)
     doc["_id"] = r.inserted_id
     return _serialize_template(doc)
 
@@ -128,6 +197,73 @@ async def delete_template(
     return {"ok": True}
 
 
+class ColumnUpdate(BaseModel):
+    type: Optional[str] = None
+    date_format: Optional[str] = None
+
+
+@router.patch("/projects/{project_id}/templates/{template_id}/columns/{order}")
+async def update_template_column(
+    project_id: str,
+    template_id: str,
+    order: int,
+    payload: ColumnUpdate,
+    user: dict = Depends(get_current_user),
+):
+    """Update a single column's type / date_format. Also records the correction so
+    the system can learn to auto-apply this type when the same header re-appears
+    in future templates uploaded by this user."""
+    p = await _load_project(project_id, user)
+    try:
+        tid = ObjectId(template_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid template id")
+
+    if payload.type is not None and payload.type not in COLUMN_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Type must be one of: {', '.join(COLUMN_TYPES)}",
+        )
+    if payload.date_format is not None and payload.date_format not in DATE_FORMAT_CHOICES + [""]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Date format must be one of: {', '.join(DATE_FORMAT_CHOICES)}",
+        )
+
+    db = get_db()
+    t = await db.templates.find_one({"_id": tid, "project_id": p["_id"]})
+    if not t:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+    schema = t.get("schema") or {}
+    columns = schema.get("columns") or []
+    if order < 0 or order >= len(columns):
+        raise HTTPException(status_code=400, detail="Column order out of range")
+
+    col = columns[order]
+    if payload.type is not None:
+        col["type"] = payload.type
+        if payload.type != "date":
+            col["date_format"] = None
+    if payload.date_format is not None:
+        col["date_format"] = payload.date_format or None
+    # mark column as user-corrected
+    col["learned"] = True
+
+    await db.templates.update_one(
+        {"_id": tid}, {"$set": {"schema.columns": columns}}
+    )
+
+    # Record the correction for future auto-suggestion (only if a type was set)
+    if payload.type is not None:
+        await _record_correction(
+            db, user["email"], col["name"], col["type"], col.get("date_format")
+        )
+
+    t = await db.templates.find_one({"_id": tid})
+    return _serialize_template(t)
+
+
 # ---------------------- Sample data files ----------------------
 @router.get("/projects/{project_id}/files")
 async def list_sample_files(project_id: str, user: dict = Depends(get_current_user)):
@@ -145,33 +281,48 @@ async def list_sample_files(project_id: str, user: dict = Depends(get_current_us
 async def upload_sample_files(
     project_id: str,
     files: List[UploadFile] = File(...),
+    delimiter: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
-    """Bulk upload sample data files. Auto-map to templates via fuzzy match."""
+    """Bulk upload sample data files. Auto-map to templates via fuzzy match.
+
+    Each file is parsed using the delimiter of its auto-mapped template (if any),
+    otherwise falling back to the explicit query param, then the project default.
+    """
     p = await _load_project(project_id, user)
     db = get_db()
 
     templates = await db.templates.find({"project_id": p["_id"]}).to_list(1000)
     tmpl_names = [t["name"] for t in templates]
     tmpl_by_name = {t["name"]: t for t in templates}
+    project_default = p.get("default_delimiter") or "comma"
+    override = _validate_delimiter(delimiter) if delimiter else None
 
     results: List[dict] = []
     for upload in files:
         try:
             content = await _read_upload(upload)
-            preview = read_sample_preview(upload.filename or "sample", content, row_limit=50)
         except HTTPException as e:
             results.append({"filename": upload.filename, "error": e.detail})
-            continue
-        except ParseError as e:
-            results.append({"filename": upload.filename, "error": str(e)})
             continue
 
         match = match_filename_to_template(upload.filename or "", tmpl_names)
         mapped = tmpl_by_name.get(match["matched"]) if match["matched"] else None
+        # Determine delimiter: explicit override > template's own > project default
+        chosen_delim = override or (mapped.get("delimiter") if mapped else None) or project_default
+
+        try:
+            preview = read_sample_preview(
+                upload.filename or "sample", content, row_limit=50, delimiter=chosen_delim
+            )
+        except ParseError as e:
+            results.append({"filename": upload.filename, "error": str(e)})
+            continue
+
         doc = {
             "project_id": p["_id"],
             "filename": upload.filename,
+            "delimiter": chosen_delim,
             "mapped_template_id": mapped["_id"] if mapped else None,
             "mapping_status": "auto" if mapped else "manual_required",
             "mapping_score": match["score"],

@@ -375,3 +375,370 @@ class TestCatalog:
         assert "domain_files" in data
         assert isinstance(data["domain_files"], list)
         assert len(data["domain_files"]) == 21
+
+
+# ==========================================================================
+# Iteration 2 tests: per-project/template delimiter, column type editing,
+# date-format picker, and header-based learning system.
+# ==========================================================================
+
+PIPE_CSV = (
+    b"Employee_ID|Name|DOB|Email\n"
+    b"E001|Alice|17/07/1990|a@x.com\n"
+    b"E002|Bob|23/11/1988|b@y.com\n"
+)
+
+
+# --- Column-config catalog ---
+class TestColumnConfigCatalog:
+    def test_column_config_returns_types_and_formats(self, admin_client: requests.Session):
+        r = admin_client.get(f"{BASE_URL}/api/catalog/column-config", timeout=30)
+        assert r.status_code == 200
+        data = r.json()
+        assert "types" in data and "date_formats" in data
+        # exact set of 7 types
+        expected = {"string", "integer", "float", "number", "date", "email", "boolean"}
+        assert set(data["types"]) == expected, data["types"]
+        assert "dd/MM/yyyy" in data["date_formats"], data["date_formats"]
+
+
+# --- Project default_delimiter ---
+class TestProjectDelimiter:
+    def test_create_project_with_pipe_default(self, admin_client: requests.Session):
+        r = admin_client.post(
+            f"{BASE_URL}/api/projects",
+            json={"name": f"TEST_Pipe_{uuid.uuid4().hex[:6]}", "default_delimiter": "pipe"},
+            timeout=30,
+        )
+        assert r.status_code == 201, r.text
+        proj = r.json()
+        pid = proj["id"]
+        assert proj["default_delimiter"] == "pipe"
+        # GET returns same
+        got = admin_client.get(f"{BASE_URL}/api/projects/{pid}", timeout=30)
+        assert got.status_code == 200 and got.json()["default_delimiter"] == "pipe"
+        # PATCH to comma
+        patched = admin_client.patch(
+            f"{BASE_URL}/api/projects/{pid}",
+            json={"default_delimiter": "comma"},
+            timeout=30,
+        )
+        assert patched.status_code == 200
+        assert patched.json()["default_delimiter"] == "comma"
+        # cleanup
+        admin_client.delete(f"{BASE_URL}/api/projects/{pid}", timeout=30)
+
+    def test_create_project_invalid_delimiter_400(self, admin_client: requests.Session):
+        r = admin_client.post(
+            f"{BASE_URL}/api/projects",
+            json={"name": f"TEST_Bad_{uuid.uuid4().hex[:6]}", "default_delimiter": "semicolon"},
+            timeout=30,
+        )
+        assert r.status_code == 400, r.text
+
+    def test_default_project_has_comma(self, admin_client: requests.Session):
+        r = admin_client.post(
+            f"{BASE_URL}/api/projects",
+            json={"name": f"TEST_Default_{uuid.uuid4().hex[:6]}"},
+            timeout=30,
+        )
+        assert r.status_code == 201
+        assert r.json()["default_delimiter"] == "comma"
+        admin_client.delete(f"{BASE_URL}/api/projects/{r.json()['id']}", timeout=30)
+
+
+# --- Template upload with pipe delimiter ---
+class TestTemplateDelimiter:
+    def _project(self, client, delim="comma"):
+        r = client.post(
+            f"{BASE_URL}/api/projects",
+            json={"name": f"TEST_TD_{uuid.uuid4().hex[:6]}", "default_delimiter": delim},
+            timeout=30,
+        )
+        assert r.status_code == 201
+        return r.json()["id"]
+
+    def test_pipe_delimiter_query_param_parses_columns(self, admin_client: requests.Session):
+        pid = self._project(admin_client, delim="comma")
+        try:
+            files = {"file": ("emp.csv", PIPE_CSV, "text/csv")}
+            r = admin_client.post(
+                f"{BASE_URL}/api/projects/{pid}/templates?delimiter=pipe",
+                files=files,
+                timeout=60,
+            )
+            assert r.status_code == 201, r.text
+            t = r.json()
+            assert t["delimiter"] == "pipe"
+            assert t["schema"]["delimiter"] == "pipe"
+            cols = [c["name"] for c in t["schema"]["columns"]]
+            assert cols == ["Employee_ID", "Name", "DOB", "Email"], cols
+            # Email column detected
+            email_col = next(c for c in t["schema"]["columns"] if c["name"] == "Email")
+            assert email_col["type"] == "email", email_col
+            # DOB date
+            dob = next(c for c in t["schema"]["columns"] if c["name"] == "DOB")
+            assert dob["type"] == "date"
+        finally:
+            admin_client.delete(f"{BASE_URL}/api/projects/{pid}", timeout=30)
+
+    def test_template_inherits_project_default_pipe(self, admin_client: requests.Session):
+        pid = self._project(admin_client, delim="pipe")
+        try:
+            files = {"file": ("emp.csv", PIPE_CSV, "text/csv")}
+            r = admin_client.post(
+                f"{BASE_URL}/api/projects/{pid}/templates",
+                files=files,
+                timeout=60,
+            )
+            assert r.status_code == 201, r.text
+            t = r.json()
+            assert t["delimiter"] == "pipe", t
+            cols = [c["name"] for c in t["schema"]["columns"]]
+            assert cols == ["Employee_ID", "Name", "DOB", "Email"], cols
+        finally:
+            admin_client.delete(f"{BASE_URL}/api/projects/{pid}", timeout=30)
+
+
+# --- Type detection: email + float vs integer ---
+class TestTypeDetection:
+    def test_email_type_detected(self, admin_client: requests.Session, parsing_project: str):
+        csv = b"Contact\na@x.com\nb@y.com\nc@z.com\n"
+        r = admin_client.post(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates",
+            files={"file": ("c.csv", csv, "text/csv")},
+            timeout=60,
+        )
+        assert r.status_code == 201, r.text
+        col = r.json()["schema"]["columns"][0]
+        assert col["type"] == "email", col
+
+    def test_float_vs_integer(self, admin_client: requests.Session, parsing_project: str):
+        csv = b"Ratio,Count\n1.5,10\n2.75,20\n3.125,30\n"
+        r = admin_client.post(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates",
+            files={"file": ("n.csv", csv, "text/csv")},
+            timeout=60,
+        )
+        assert r.status_code == 201, r.text
+        cols = {c["name"]: c for c in r.json()["schema"]["columns"]}
+        assert cols["Ratio"]["type"] in ("float", "number"), cols["Ratio"]
+        assert cols["Count"]["type"] == "integer", cols["Count"]
+
+
+# --- Column PATCH endpoint ---
+class TestColumnPatch:
+    def _upload(self, client, pid):
+        csv = b"Contact,Count\nfoo,1\nbar,2\n"
+        r = client.post(
+            f"{BASE_URL}/api/projects/{pid}/templates",
+            files={"file": ("t.csv", csv, "text/csv")},
+            timeout=60,
+        )
+        assert r.status_code == 201
+        return r.json()
+
+    def test_patch_column_to_email(self, admin_client: requests.Session, parsing_project: str):
+        t = self._upload(admin_client, parsing_project)
+        r = admin_client.patch(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates/{t['id']}/columns/0",
+            json={"type": "email"},
+            timeout=30,
+        )
+        assert r.status_code == 200, r.text
+        col = r.json()["schema"]["columns"][0]
+        assert col["type"] == "email"
+        assert col["learned"] is True
+
+    def test_patch_invalid_type_400(self, admin_client: requests.Session, parsing_project: str):
+        t = self._upload(admin_client, parsing_project)
+        r = admin_client.patch(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates/{t['id']}/columns/0",
+            json={"type": "bogus"},
+            timeout=30,
+        )
+        assert r.status_code == 400
+
+    def test_patch_invalid_order_400(self, admin_client: requests.Session, parsing_project: str):
+        t = self._upload(admin_client, parsing_project)
+        r = admin_client.patch(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates/{t['id']}/columns/99",
+            json={"type": "string"},
+            timeout=30,
+        )
+        assert r.status_code == 400
+
+    def test_date_format_set_and_cleared_on_type_change(
+        self, admin_client: requests.Session, parsing_project: str
+    ):
+        # upload a template where col 0 is a date already
+        csv = b"When,Count\n17/07/1990,1\n23/11/1988,2\n"
+        r = admin_client.post(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates",
+            files={"file": ("d.csv", csv, "text/csv")},
+            timeout=60,
+        )
+        assert r.status_code == 201
+        tid = r.json()["id"]
+        # set to date + explicit format
+        r2 = admin_client.patch(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates/{tid}/columns/0",
+            json={"type": "date", "date_format": "yyyy-MM-dd"},
+            timeout=30,
+        )
+        assert r2.status_code == 200
+        col = r2.json()["schema"]["columns"][0]
+        assert col["type"] == "date" and col["date_format"] == "yyyy-MM-dd", col
+        # now change to string — date_format cleared
+        r3 = admin_client.patch(
+            f"{BASE_URL}/api/projects/{parsing_project}/templates/{tid}/columns/0",
+            json={"type": "string"},
+            timeout=30,
+        )
+        assert r3.status_code == 200
+        col = r3.json()["schema"]["columns"][0]
+        assert col["type"] == "string"
+        assert col["date_format"] in (None, ""), col
+
+
+# --- Learning system ---
+class TestLearningSystem:
+    """After correcting the same header twice, a third template upload should
+    auto-apply the learned type (learned=true) even when raw values would infer
+    something else."""
+
+    def _clean_learned(self, admin_client, header_variants):
+        # Best-effort: no direct DELETE endpoint; we scope to fresh header names
+        # (uuid-suffixed) so state doesn't leak across test runs.
+        pass
+
+    def test_learns_after_two_corrections_and_normalizes_header(
+        self, admin_client: requests.Session
+    ):
+        # Use a unique header per test run so we don't collide with leftover state
+        suffix = uuid.uuid4().hex[:6]
+        header = f"Contact_Email_{suffix}"  # will be normalized to contact_email_<sfx>
+
+        # Create a project for these templates
+        pr = admin_client.post(
+            f"{BASE_URL}/api/projects",
+            json={"name": f"TEST_Learn_{suffix}"},
+            timeout=30,
+        )
+        assert pr.status_code == 201
+        pid = pr.json()["id"]
+
+        try:
+            # Sample values are numeric — auto-inference would say integer/string
+            csv1 = f"{header}\n111\n222\n333\n".encode()
+            t1 = admin_client.post(
+                f"{BASE_URL}/api/projects/{pid}/templates",
+                files={"file": ("s1.csv", csv1, "text/csv")},
+                timeout=60,
+            ).json()
+            assert t1["schema"]["columns"][0]["type"] in ("integer", "number", "string")
+            assert t1["schema"]["columns"][0]["learned"] is False
+            # correction #1 → email
+            c1 = admin_client.patch(
+                f"{BASE_URL}/api/projects/{pid}/templates/{t1['id']}/columns/0",
+                json={"type": "email"},
+                timeout=30,
+            )
+            assert c1.status_code == 200
+
+            csv2 = f"{header}\n111\n222\n".encode()
+            t2 = admin_client.post(
+                f"{BASE_URL}/api/projects/{pid}/templates",
+                files={"file": ("s2.csv", csv2, "text/csv")},
+                timeout=60,
+            ).json()
+            # After 1 correction, threshold not yet met (needs 2). Not auto-applied.
+            # correction #2 (second vote for 'email')
+            c2 = admin_client.patch(
+                f"{BASE_URL}/api/projects/{pid}/templates/{t2['id']}/columns/0",
+                json={"type": "email"},
+                timeout=30,
+            )
+            assert c2.status_code == 200
+
+            # 3rd template upload — SAME header spelled the SAME → should learn
+            csv3 = f"{header}\n999\n888\n".encode()
+            t3 = admin_client.post(
+                f"{BASE_URL}/api/projects/{pid}/templates",
+                files={"file": ("s3.csv", csv3, "text/csv")},
+                timeout=60,
+            ).json()
+            col3 = t3["schema"]["columns"][0]
+            assert col3["type"] == "email", col3
+            assert col3["learned"] is True, col3
+
+            # 4th template — different casing/punctuation but same normalized header
+            # 'Contact_Email_X' normalized == 'contact_email_x'
+            alt_header = header.upper().replace("_", "-")  # e.g. CONTACT-EMAIL-<SFX>
+            csv4 = f"{alt_header}\n123\n456\n".encode()
+            t4 = admin_client.post(
+                f"{BASE_URL}/api/projects/{pid}/templates",
+                files={"file": ("s4.csv", csv4, "text/csv")},
+                timeout=60,
+            ).json()
+            col4 = t4["schema"]["columns"][0]
+            assert col4["type"] == "email", col4
+            assert col4["learned"] is True, col4
+        finally:
+            admin_client.delete(f"{BASE_URL}/api/projects/{pid}", timeout=30)
+
+    def test_learning_scoped_to_owner(
+        self, admin_client: requests.Session, secondary_user: dict
+    ):
+        """Corrections by admin must not leak to secondary_user's templates."""
+        suffix = uuid.uuid4().hex[:6]
+        header = f"Owner_Scoped_{suffix}"
+
+        # Admin project + 2 corrections to 'email'
+        ap = admin_client.post(
+            f"{BASE_URL}/api/projects",
+            json={"name": f"TEST_LScope_A_{suffix}"},
+            timeout=30,
+        ).json()
+        try:
+            for i in range(2):
+                csv = f"{header}\n1\n2\n".encode()
+                t = admin_client.post(
+                    f"{BASE_URL}/api/projects/{ap['id']}/templates",
+                    files={"file": (f"a{i}.csv", csv, "text/csv")},
+                    timeout=60,
+                ).json()
+                admin_client.patch(
+                    f"{BASE_URL}/api/projects/{ap['id']}/templates/{t['id']}/columns/0",
+                    json={"type": "email"},
+                    timeout=30,
+                )
+
+            # Now secondary user uploads a template with the same header — should
+            # NOT be auto-mapped to email because they haven't corrected anything.
+            sec_headers = {"Authorization": f"Bearer {secondary_user['token']}"}
+            sp = requests.post(
+                f"{BASE_URL}/api/projects",
+                json={"name": f"TEST_LScope_B_{suffix}"},
+                headers=sec_headers,
+                timeout=30,
+            ).json()
+            try:
+                csv = f"{header}\n77\n88\n".encode()
+                t = requests.post(
+                    f"{BASE_URL}/api/projects/{sp['id']}/templates",
+                    files={"file": ("b.csv", csv, "text/csv")},
+                    headers=sec_headers,
+                    timeout=60,
+                ).json()
+                col = t["schema"]["columns"][0]
+                assert col["learned"] is False, col
+                assert col["type"] != "email", col
+            finally:
+                requests.delete(
+                    f"{BASE_URL}/api/projects/{sp['id']}",
+                    headers=sec_headers,
+                    timeout=30,
+                )
+        finally:
+            admin_client.delete(f"{BASE_URL}/api/projects/{ap['id']}", timeout=30)

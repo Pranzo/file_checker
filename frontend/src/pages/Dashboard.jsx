@@ -90,6 +90,13 @@ function ProjectCard({ project, onDelete }) {
             <FileText size={16} weight="bold" />
           </div>
           <div className="label-eyebrow">Project</div>
+          <span
+            className="label-eyebrow px-2 py-0.5 border border-border text-muted-foreground"
+            data-testid={`project-delimiter-badge-${project.id}`}
+            title="Default delimiter"
+          >
+            {project.default_delimiter === "pipe" ? "PIPE |" : "COMMA ,"}
+          </span>
         </div>
         <button
           onClick={onDelete}
@@ -152,13 +159,18 @@ function EmptyState({ onCreate }) {
 function CreateProjectModal({ onClose, onCreated }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [delimiter, setDelimiter] = useState("comma");
   const [busy, setBusy] = useState(false);
 
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
     try {
-      await api.post("/projects", { name: name.trim(), description: description.trim() });
+      await api.post("/projects", {
+        name: name.trim(),
+        description: description.trim(),
+        default_delimiter: delimiter,
+      });
       toast.success("Project created");
       onCreated();
     } catch (err) {
@@ -205,6 +217,31 @@ function CreateProjectModal({ onClose, onCreated }) {
               data-testid="project-desc-input"
               className="w-full bg-transparent border border-border px-4 py-3 font-mono text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/40 resize-none"
             />
+          </div>
+          <div>
+            <label className="label-eyebrow block mb-2">Default CSV Delimiter</label>
+            <div className="grid grid-cols-2 gap-px bg-border border border-border" data-testid="project-delimiter-toggle">
+              {[
+                { key: "comma", label: "Comma  ,", hint: "field1,field2,field3" },
+                { key: "pipe", label: "Pipe  |", hint: "field1|field2|field3" },
+              ].map((opt) => (
+                <button
+                  type="button"
+                  key={opt.key}
+                  onClick={() => setDelimiter(opt.key)}
+                  data-testid={`project-delimiter-${opt.key}`}
+                  className={`text-left p-3 bg-[hsl(var(--surface))] ${
+                    delimiter === opt.key ? "border-b-2 border-primary" : "hover:bg-muted"
+                  }`}
+                >
+                  <div className="label-eyebrow">{opt.label}</div>
+                  <div className="terminal-line text-muted-foreground mt-1 truncate">{opt.hint}</div>
+                </button>
+              ))}
+            </div>
+            <div className="terminal-line text-muted-foreground mt-2">
+              Applies to CSV files only. Overridable per template. XLSX is not affected.
+            </div>
           </div>
           <div className="flex items-center justify-end gap-2 pt-2">
             <button type="button" onClick={onClose} className="label-eyebrow px-4 py-3 border border-border hover:bg-muted">
