@@ -14,7 +14,16 @@ _db = None
 def get_client() -> AsyncIOMotorClient:
     global _client
     if _client is None:
-        _client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        mongo_url = os.environ["MONGO_URL"]
+        if mongo_url.startswith("mongomock://"):
+            # Dev/prototype fallback: in-memory MongoDB-compatible client for
+            # environments without a mongod server. Data does not persist
+            # across process restarts. Requires `pip install mongomock-motor`.
+            from mongomock_motor import AsyncMongoMockClient
+
+            _client = AsyncMongoMockClient()
+        else:
+            _client = AsyncIOMotorClient(mongo_url)
     return _client
 
 
